@@ -9,19 +9,11 @@ use App\Http\Requests\OrderRequest;
 use App\Models\Sale;
 use App\Models\User;
 use App\Models\Customer;
-use App\Models\Type;
-use App\Models\Cut;
-use App\Models\SaleProduct;
 use App\Models\Product;
 use App\Models\Payment;
-use App\Models\ProductLot;
-use App\Models\SaleProductLot;
-use App\Models\Inventory;
-use App\Models\InventoryMovement;
 use App\Models\AccountReceivable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\Str;
 use Carbon\Carbon;
 use PDF;
 use App\Mail\SaleMail;
@@ -38,20 +30,22 @@ class SaleController extends Controller
     public function index()
     {
         abort_unless(
-            Gate::allows('view.quotations') || Gate::allows('create.quotations'),
+            Gate::allows('view.quotations') ||
+            Gate::allows('create.quotations'),
             403
         );
 
         $actual_day = Carbon::now()->day;
         $actual_month = Carbon::now()->month;
-        $actual_year  = Carbon::now()->year;
+        $actual_year = Carbon::now()->year;
 
         $search = request('search');
-        $day    = request('day', $actual_day);
-        $month  = request('month', $actual_month);
-        $year   = request('year', $actual_year);
+        $day = request('day', $actual_day);
+        $month = request('month', $actual_month);
+        $year = request('year', $actual_year);
 
         $years = collect();
+
         for ($año = 2026; $año <= $actual_year; $año++) {
             $years[$año] = $año;
         }
@@ -76,26 +70,23 @@ class SaleController extends Controller
         });
 
         $query = Sale::with('products', 'user')
-        ->whereDay('created_at', $day)
-        ->whereMonth('created_at', $month)
-        ->whereYear('created_at', $year)
-        ->latest()
-
-        ->when(!Auth::user()->isSuperAdmin() && !Auth::user()->isAdmin(), function ($query) {
-
-            if (Auth::user()->isCustomer()) {
-
-                $query->where('user_id', Auth::id());
-
-            } else {
-
-                $query->whereHas('user.customer', function ($q) {
-                    $q->where('seller_id', Auth::id());
-                });
-
-            }
-
-        });
+            ->whereDay('created_at', $day)
+            ->whereMonth('created_at', $month)
+            ->whereYear('created_at', $year)
+            ->latest()
+            ->when(
+                !Auth::user()->isSuperAdmin() &&
+                !Auth::user()->isAdmin(),
+                function ($query) {
+                    if (Auth::user()->isCustomer()) {
+                        $query->where('user_id', Auth::id());
+                    } else {
+                        $query->whereHas('user.customer', function ($q) {
+                            $q->where('seller_id', Auth::id());
+                        });
+                    }
+                }
+            );
 
         if ($search) {
             $query->whereHas('user', function ($q) use ($search) {
@@ -123,7 +114,6 @@ class SaleController extends Controller
         ));
     }
 
-
     public function create()
     {
         abort_unless(
@@ -133,37 +123,38 @@ class SaleController extends Controller
         );
 
         if (Auth::user()->isCustomer()) {
-
             $users = Customer::where('user_id', Auth::id())
+                ->whereHas('user', function ($query) {
+                    $query->whereNull('deleted_at');
+                })
                 ->with('productPrices')
                 ->get();
-
         } elseif (
             Auth::user()->isSuperAdmin() ||
             Auth::user()->isAdmin()
         ) {
-
-            $users = Customer::with('productPrices')
+            $users = Customer::whereHas('user', function ($query) {
+                $query->whereNull('deleted_at');
+            })
+                ->with('productPrices')
                 ->orderBy('trade_name')
                 ->get();
-
         } else {
-
-            // Vendedor
             $users = Customer::where('seller_id', Auth::id())
+                ->whereHas('user', function ($query) {
+                    $query->whereNull('deleted_at');
+                })
                 ->with('productPrices')
                 ->orderBy('trade_name')
                 ->get();
         }
 
         $users = $users->mapWithKeys(function ($customer) {
-
             return [
                 $customer->user_id => [
                     'id' => $customer->user_id,
                     'name' => $customer->trade_name .
                         ' (' . $customer->business_name . ')',
-
                     'product_prices' => $customer->productPrices
                         ->map(function ($price) {
                             return [
@@ -173,9 +164,8 @@ class SaleController extends Controller
                         })
                         ->values()
                         ->toArray(),
-                ]
+                ],
             ];
-
         });
 
         $payments = Payment::pluck('name', 'id');
@@ -187,7 +177,7 @@ class SaleController extends Controller
                 '=',
                 'products.manufactured_product_id'
             )
-            ->with(['manufactured'])
+            ->with('manufactured')
             ->orderBy('manufactured_products.name')
             ->get();
 
@@ -199,7 +189,11 @@ class SaleController extends Controller
 
     public function order($id)
     {
-        abort_unless(Gate::allows('view.quotations') || Gate::allows('create.quotations'), 403);
+        abort_unless(
+            Gate::allows('view.quotations') ||
+            Gate::allows('create.quotations'),
+            403
+        );
 
         if (Auth::user()->isCustomer()) {
             return redirect('admin/ventas');
@@ -208,15 +202,14 @@ class SaleController extends Controller
         $sale = Sale::with([
             'products.product.manufactured',
             'user',
-            'payments'
+            'payments',
         ])->findOrFail($id);
 
         $status = collect([
             'accepted' => 'Aceptada',
-            'paid'     => 'Pagada',
+            'paid' => 'Pagada',
             'assortment' => 'Surtida',
             'credit' => 'Crédito',
-
         ]);
 
         $paid = collect([
@@ -224,10 +217,12 @@ class SaleController extends Controller
             '0' => 'No pagado',
         ]);
 
-        $payments = Payment::pluck('name','id');
+        $payments = Payment::pluck('name', 'id');
 
-        return view('admin.ventas.orden', compact('sale', 'status', 'paid', 'payments'));
-        
+        return view(
+            'admin.ventas.orden',
+            compact('sale', 'status', 'paid', 'payments')
+        );
     }
 
     public function factura(Request $request, $id)
@@ -242,14 +237,15 @@ class SaleController extends Controller
         $sale->save();
 
         return response('', 204, [
-            'Redirect-To' => url('admin/ventas/orden/' . $sale->id)
+            'Redirect-To' => url('admin/ventas/orden/' . $sale->id),
         ]);
     }
 
     public function save(SaleRequest $request)
     {
         abort_unless(
-            Gate::allows('view.quotations') || Gate::allows('create.quotations'),
+            Gate::allows('view.quotations') ||
+            Gate::allows('create.quotations'),
             403
         );
 
@@ -258,14 +254,12 @@ class SaleController extends Controller
         DB::beginTransaction();
 
         try {
-
             $this->validateCustomerCredit($validated);
 
             $this->validateProductsStock($validated);
 
-
             if (!$request->sale_id) {
-                $sale = new Sale;
+                $sale = new Sale();
             } else {
                 $sale = Sale::findOrFail($request->sale_id);
             }
@@ -275,16 +269,13 @@ class SaleController extends Controller
             $sale->seller_id = Auth::id();
             $sale->save();
 
-
             $totals = $this->saveProducts($sale, $validated);
-
 
             $sale->gross_amount = $request->gross_amount;
             $sale->discount = $request->discounts;
             $sale->total_sale_price = $totals['subtotal'];
             $sale->iva = $totals['iva'];
             $sale->total_with_iva = $totals['total'];
-
 
             $formatter = new NumeroALetras();
             $formatter->conector = 'Y';
@@ -296,18 +287,14 @@ class SaleController extends Controller
                 'centavos'
             );
 
-
             $sale->status = $this->savePayments($sale, $request);
-
             $sale->save();
 
             $this->syncAccountReceivable($sale);
 
             $this->handleSale($sale);
 
-
             DB::commit();
-
 
             alert(
                 !$request->sale_id
@@ -315,21 +302,21 @@ class SaleController extends Controller
                     : 'Se ha actualizado la venta.'
             );
 
-            return response('',204,[
-                'Redirect-To'=>url('admin/ventas')
+            return response('', 204, [
+                'Redirect-To' => url('admin/ventas'),
             ]);
-
-
         } catch (\Throwable $e) {
-
             DB::rollBack();
 
             report($e);
 
-            alert($e->getMessage(),'danger');
+            alert(
+                'Error al procesar la venta. ' . $e->getMessage(),
+                'danger'
+            );
 
-            return response('',204,[
-                'Redirect-To'=>url('admin/ventas')
+            return response('', 204, [
+                'Redirect-To' => url('admin/ventas'),
             ]);
         }
     }
@@ -338,7 +325,6 @@ class SaleController extends Controller
     {
         $seller = Auth::user();
 
-        // Buscar la asignación abierta del vendedor para hoy.
         $assignment = SellerInventoryAssignment::query()
             ->where('seller_id', $seller->id)
             ->where('status', 'open')
@@ -346,20 +332,17 @@ class SaleController extends Controller
             ->first();
 
         if (!$assignment) {
-            throw new \Exception(
+            throw new Exception(
                 'No tienes un inventario de vendedor abierto para el día de hoy.'
             );
         }
 
         foreach ($validated['products'] as $item) {
-
             $product = Product::with('manufactured')
                 ->find($item['product_id']);
 
             if (!$product) {
-                throw new \Exception(
-                    'El producto no existe.'
-                );
+                throw new Exception('El producto no existe.');
             }
 
             $quantityRequested = (float) $item['quantity'];
@@ -371,18 +354,17 @@ class SaleController extends Controller
                 ->sum('available_quantity');
 
             if ($available < $quantityRequested) {
-
                 $name = $product->manufactured
                     ? $product->manufactured->name
                     : $product->name;
 
-                throw new \Exception(
+                throw new Exception(
                     "Stock insuficiente para '{$name}'. " .
-                    "Disponible en tu inventario: " .
+                    'Disponible en tu inventario: ' .
                     number_format($available, 2) .
-                    ", solicitado: " .
+                    ', solicitado: ' .
                     number_format($quantityRequested, 2) .
-                    "."
+                    '.'
                 );
             }
         }
@@ -390,43 +372,40 @@ class SaleController extends Controller
 
     private function saveProducts(Sale $sale, array $validated)
     {
-        SaleProduct::where('sale_id',$sale->id)->delete();
+        \App\Models\SaleProduct::where('sale_id', $sale->id)->delete();
 
         $subtotal = 0;
         $ivaTotal = 0;
 
         foreach ($validated['products'] as $product) {
-
-            $quantity = (float)$product['quantity'];
-            $unitPrice = (float)$product['unit_price'];
-            $discount = (float)($product['discount'] ?? 0);
-            $iva = (float)($product['iva'] ?? 0);
+            $quantity = (float) $product['quantity'];
+            $unitPrice = (float) $product['unit_price'];
+            $discount = (float) ($product['discount'] ?? 0);
+            $iva = (float) ($product['iva'] ?? 0);
 
             $base = $quantity * $unitPrice;
-
             $discounted = $base - ($base * $discount / 100);
-
             $ivaAmount = $discounted * $iva / 100;
 
             $subtotal += $discounted;
             $ivaTotal += $ivaAmount;
 
-            SaleProduct::create([
-                'sale_id'        => $sale->id,
-                'product_id'     => $product['product_id'],
-                'quantity'       => $quantity,
-                'base_price'     => $unitPrice,
-                'discount'       => $discount,
-                'iva'            => $iva,
-                'subtotal'       => $discounted,
+            \App\Models\SaleProduct::create([
+                'sale_id' => $sale->id,
+                'product_id' => $product['product_id'],
+                'quantity' => $quantity,
+                'base_price' => $unitPrice,
+                'discount' => $discount,
+                'iva' => $iva,
+                'subtotal' => $discounted,
                 'total_with_iva' => $discounted + $ivaAmount,
             ]);
         }
 
         return [
-            'subtotal'=>$subtotal,
-            'iva'=>$ivaTotal,
-            'total'=>$subtotal + $ivaTotal
+            'subtotal' => $subtotal,
+            'iva' => $ivaTotal,
+            'total' => $subtotal + $ivaTotal,
         ];
     }
 
@@ -436,22 +415,17 @@ class SaleController extends Controller
 
         $sale->payments()->detach();
 
-        for ($i = 1; $i <= $request->payments_count; $i++) {
+        for ($i = 1; $i <= (int) $request->payments_count; $i++) {
+            $paymentId = $request->input("payment{$i}_pago");
 
-            if (!$request->input("payment{$i}_pago")) {
+            if (!$paymentId) {
                 continue;
             }
 
-            $paymentId = $request->input("payment{$i}_pago");
+            $sale->payments()->attach($paymentId, [
+                'cost' => $request->input("payment{$i}_cost", 0),
+            ]);
 
-            $sale->payments()->attach(
-                $paymentId,
-                [
-                    'cost' => $request->input("payment{$i}_cost", 0)
-                ]
-            );
-
-            // Crédito Simonel
             if ($paymentId == 9) {
                 $status = 'credit';
             }
@@ -474,9 +448,6 @@ class SaleController extends Controller
     {
         $sellerId = Auth::id();
 
-        /*
-        * Obtener la asignación abierta del vendedor para hoy.
-        */
         $assignment = SellerInventoryAssignment::query()
             ->where('seller_id', $sellerId)
             ->where('status', 'open')
@@ -484,26 +455,18 @@ class SaleController extends Controller
             ->first();
 
         if (!$assignment) {
-            throw new \Exception(
+            throw new Exception(
                 'No tienes un inventario de vendedor abierto para el día de hoy.'
             );
         }
 
         foreach ($sale->products as $saleProduct) {
-
             $remaining = (float) $saleProduct->quantity;
 
-            /*
-            * Obtener los lotes que pertenecen al inventario
-            * asignado al vendedor para este producto.
-            */
             $assignmentLots = SellerInventoryAssignmentLot::query()
                 ->where('assignment_id', $assignment->id)
                 ->whereHas('productLot', function ($query) use ($saleProduct) {
-                    $query->where(
-                        'product_id',
-                        $saleProduct->product_id
-                    );
+                    $query->where('product_id', $saleProduct->product_id);
                 })
                 ->where('available_quantity', '>', 0)
                 ->orderBy('id')
@@ -513,26 +476,18 @@ class SaleController extends Controller
             $available = $assignmentLots->sum('available_quantity');
 
             if ($available < $remaining) {
-
                 $name = $saleProduct->product->manufactured
                     ? $saleProduct->product->manufactured->name
                     : $saleProduct->product->name;
 
-                throw new \Exception(
-                    "No hay existencia suficiente de '{$name}' " .
-                    "en tu inventario. Disponible: " .
-                    number_format($available, 2) .
-                    ", solicitado: " .
-                    number_format($remaining, 2) .
-                    "."
+                throw new Exception(
+                    "No hay existencia suficiente de '{$name}'. " .
+                    'Disponible: ' . number_format($available, 2) .
+                    ', solicitado: ' . number_format($remaining, 2) . '.'
                 );
             }
 
-            /*
-            * Consumir el inventario del vendedor.
-            */
             foreach ($assignmentLots as $assignmentLot) {
-
                 if ($remaining <= 0) {
                     break;
                 }
@@ -542,10 +497,6 @@ class SaleController extends Controller
                     (float) $assignmentLot->available_quantity
                 );
 
-                /*
-                * Descontar únicamente del lote asignado
-                * al vendedor.
-                */
                 $assignmentLot->available_quantity -= $consume;
 
                 if ($assignmentLot->available_quantity < 0) {
@@ -554,50 +505,31 @@ class SaleController extends Controller
 
                 $assignmentLot->save();
 
-                /*
-                * Registrar movimiento de salida por venta.
-                */
                 SellerInventoryMovement::create([
-                    'assignment_id'    => $assignment->id,
-                    'seller_id'        => $sellerId,
-                    'product_lot_id'   => $assignmentLot->product_lot_id,
-                    'type'             => 'sale',
-                    'quantity'         => $consume
+                    'assignment_id' => $assignment->id,
+                    'seller_id' => $sellerId,
+                    'product_lot_id' => $assignmentLot->product_lot_id,
+                    'type' => 'sale',
+                    'quantity' => $consume,
                 ]);
 
                 $remaining -= $consume;
             }
 
-            /*
-            * Seguridad: la cantidad solicitada debe haberse
-            * consumido completamente.
-            */
             if ($remaining > 0) {
-
-                $name = $saleProduct->product->manufactured
-                    ? $saleProduct->product->manufactured->name
-                    : $saleProduct->product->name;
-
-                throw new \Exception(
-                    "No fue posible completar la venta de '{$name}'."
+                throw new Exception(
+                    'No fue posible completar la venta del producto ID ' .
+                    $saleProduct->product_id . '.'
                 );
             }
         }
     }
 
-
     private function syncAccountReceivable(Sale $sale)
     {
         $account = $sale->accountReceivable;
 
-        /*
-        |--------------------------------------------------------------------------
-        | SI LA VENTA YA NO ES A CRÉDITO
-        |--------------------------------------------------------------------------
-        */
-
         if ($sale->status != 'credit') {
-
             if ($account) {
                 $account->delete();
             }
@@ -605,34 +537,25 @@ class SaleController extends Controller
             return;
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | OBTENER CLIENTE
-        |--------------------------------------------------------------------------
-        */
-
         $customer = Customer::with('creditSetting')
             ->where('user_id', $sale->user_id)
+            ->whereHas('user', function ($query) {
+                $query->whereNull('deleted_at');
+            })
             ->first();
 
         if (!$customer) {
-            throw new \Exception('No existe el cliente.');
+            throw new Exception('No existe el cliente.');
         }
 
         if (!$customer->creditSetting) {
-            throw new \Exception(
+            throw new Exception(
                 'El cliente no tiene configuración de crédito.'
             );
         }
 
-        /*
-        |--------------------------------------------------------------------------
-        | CREAR O ACTUALIZAR
-        |--------------------------------------------------------------------------
-        */
-
         if (!$account) {
-            $account = new AccountReceivable;
+            $account = new AccountReceivable();
             $account->sale_id = $sale->id;
         }
 
@@ -642,7 +565,6 @@ class SaleController extends Controller
         $issueDate = $sale->created_at ?? now();
 
         $account->issue_date = $issueDate->format('Y-m-d');
-
         $account->due_date = $issueDate
             ->copy()
             ->addDays($customer->creditSetting->credit_days)
@@ -650,43 +572,21 @@ class SaleController extends Controller
 
         $account->original_amount = $sale->total_with_iva;
 
-        /*
-        |--------------------------------------------------------------------------
-        | SI ES NUEVA
-        |--------------------------------------------------------------------------
-        */
-
         if (!$account->exists) {
-
             $account->paid_amount = 0;
-
             $account->balance = $sale->total_with_iva;
-
             $account->status = 'Pendiente';
-        }
-        /*
-        |--------------------------------------------------------------------------
-        | SI YA EXISTE
-        |--------------------------------------------------------------------------
-        */
-        else {
-
+        } else {
             $account->balance =
                 $sale->total_with_iva - $account->paid_amount;
 
             if ($account->balance <= 0) {
-
                 $account->balance = 0;
                 $account->status = 'Pagada';
-
             } elseif ($account->paid_amount > 0) {
-
                 $account->status = 'Parcial';
-
             } else {
-
                 $account->status = 'Pendiente';
-
             }
         }
 
@@ -695,75 +595,69 @@ class SaleController extends Controller
 
     private function validateCustomerCredit($data)
     {
-        $user = User::findOrFail($data['client_id']);
+        $clientId = $data['client_id'] ?? null;
 
-        $customer = $user->customer;
+        // User::find() excluye usuarios eliminados lógicamente
+        // cuando el modelo User utiliza SoftDeletes.
+        $user = User::find($clientId);
 
+        if (!$user) {
+            throw new Exception(
+                'No se encontró el usuario seleccionado (ID ' .
+                $clientId .
+                '). Revisa que el usuario exista y no esté eliminado.'
+            );
+        }
+
+        $customer = Customer::where('user_id', $user->id)
+            ->whereHas('user', function ($query) {
+                $query->whereNull('deleted_at');
+            })
+            ->first();
 
         if (!$customer) {
             return;
         }
 
-
-        // Solo minoristas
         if ($customer->customer_type !== 'minorista') {
             return;
         }
 
-
-        // Revisar Crédito Simonel
         $isCreditSimonel = false;
 
-
-        for ($i = 1; $i <= $data['payments_count']; $i++) {
-
+        for ($i = 1; $i <= (int) ($data['payments_count'] ?? 0); $i++) {
             if (($data["payment{$i}_pago"] ?? null) == 9) {
-
                 $isCreditSimonel = true;
                 break;
             }
-
         }
-
 
         if (!$isCreditSimonel) {
             return;
         }
 
-
         $debt = AccountReceivable::where('customer_id', $customer->id)
             ->where('balance', '>', 0)
             ->sum('balance');
 
-
         if ($debt > 0) {
-            
-            $authorization = $customer
-                ->creditAuthorizations()
-                ->where(function($q){
-
+            $authorization = $customer->creditAuthorizations()
+                ->where(function ($q) {
                     $q->whereNull('expires_at')
-                    ->orWhere('expires_at','>=',now());
-
+                        ->orWhere('expires_at', '>=', now());
                 })
                 ->latest()
                 ->first();
 
-
             if (!$authorization) {
-
-                throw new \Exception(
-                    'El cliente tiene una deuda pendiente de $'
-                    .number_format($debt,2)
-                    .' y no cuenta con autorización de crédito.'
+                throw new Exception(
+                    'El cliente tiene una deuda pendiente de $' .
+                    number_format($debt, 2) .
+                    ' y no cuenta con autorización de crédito.'
                 );
-
             }
-
         }
-
     }
-    
 
     public function orderupdate(OrderRequest $request, $id)
     {
@@ -776,58 +670,25 @@ class SaleController extends Controller
         DB::beginTransaction();
 
         try {
-
             $sale = Sale::with([
                 'products.product',
                 'user',
-                'payments'
+                'payments',
             ])->findOrFail($id);
 
-            /*
-            |--------------------------------------------------------------------------
-            | ACTUALIZAR ESTADO
-            |--------------------------------------------------------------------------
-            */
-
             if ($request->filled('status')) {
-
                 $sale->status = $request->status;
-
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | COMENTARIO
-            |--------------------------------------------------------------------------
-            */
 
             if ($request->has('comment')) {
-
                 $sale->comment = $request->comment;
-
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | SI LA VENTA ES PAGADA
-            |--------------------------------------------------------------------------
-            */
 
             if ($request->status === 'paid') {
-
                 $sale->status = 'paid';
-
                 $sale->is_paid = 1;
-
                 $sale->finish_date = now()->format('Y-m-d');
-
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | ACTUALIZAR PAGOS
-            |--------------------------------------------------------------------------
-            */
 
             $sale->payments()->detach();
 
@@ -836,32 +697,16 @@ class SaleController extends Controller
                 $i <= (int) $request->payments_count;
                 $i++
             ) {
-
-                $paymentId = $request->input(
-                    "payment{$i}_pago"
-                );
+                $paymentId = $request->input("payment{$i}_pago");
 
                 if (!$paymentId) {
                     continue;
                 }
 
-                $sale->payments()->attach(
-                    $paymentId,
-                    [
-                        'cost' => $request->input(
-                            "payment{$i}_cost",
-                            0
-                        )
-                    ]
-                );
-
+                $sale->payments()->attach($paymentId, [
+                    'cost' => $request->input("payment{$i}_cost", 0),
+                ]);
             }
-
-            /*
-            |--------------------------------------------------------------------------
-            | GUARDAR
-            |--------------------------------------------------------------------------
-            */
 
             $sale->save();
 
@@ -870,76 +715,109 @@ class SaleController extends Controller
             alert('Se ha actualizado la orden.');
 
             return response('', 204, [
-                'Redirect-To' => url('admin/ventas')
+                'Redirect-To' => url('admin/ventas'),
             ]);
-
         } catch (\Throwable $e) {
-
             DB::rollBack();
 
             report($e);
 
-            alert(
-                $e->getMessage(),
-                'danger'
-            );
+            alert($e->getMessage(), 'danger');
 
             return response('', 204, [
-                'Redirect-To' => url('admin/ventas')
+                'Redirect-To' => url('admin/ventas'),
             ]);
         }
     }
 
     public function edit($id)
     {
-        abort_unless(Gate::allows('view.quotations') || Gate::allows('create.quotations'), 403);
+        abort_unless(
+            Gate::allows('view.quotations') ||
+            Gate::allows('create.quotations'),
+            403
+        );
 
         $sale = Sale::with(['products', 'user'])->findOrFail($id);
 
-        if ($sale->status != 'quoted' || (Auth::user()->isCustomer() && $sale->user_id != Auth::id())) {
+        if (
+            $sale->status != 'quoted' ||
+            (
+                Auth::user()->isCustomer() &&
+                $sale->user_id != Auth::id()
+            )
+        ) {
             return redirect('admin/ventas');
         }
 
         if (Auth::user()->isCustomer()) {
-
             $users = Customer::where('user_id', Auth::id())
-                ->selectRaw(" CONCAT(trade_name,' (', business_name, ')') as full_name,  user_id")
+                ->whereHas('user', function ($query) {
+                    $query->whereNull('deleted_at');
+                })
+                ->selectRaw(
+                    "CONCAT(trade_name,' (', business_name, ')') as full_name, user_id"
+                )
                 ->pluck('full_name', 'user_id');
-
         } else {
-
-            $users = Customer::selectRaw("CONCAT(trade_name, ' (', business_name, ')' ) as full_name, user_id")
+            $users = Customer::whereHas('user', function ($query) {
+                $query->whereNull('deleted_at');
+            })
+                ->selectRaw(
+                    "CONCAT(trade_name, ' (', business_name, ')' ) as full_name, user_id"
+                )
                 ->pluck('full_name', 'user_id');
         }
 
         $products = Product::select('products.*')
-        ->leftJoin('manufactured_products', 'manufactured_products.id', '=', 'products.manufactured_product_id')
-        ->orderBy('manufactured_products.name')
-        ->with('manufactured')
-        ->get();
-        
-        return view('admin.ventas.editar', compact('sale', 'users', 'products')
+            ->leftJoin(
+                'manufactured_products',
+                'manufactured_products.id',
+                '=',
+                'products.manufactured_product_id'
+            )
+            ->orderBy('manufactured_products.name')
+            ->with('manufactured')
+            ->get();
+
+        return view(
+            'admin.ventas.editar',
+            compact('sale', 'users', 'products')
         );
     }
 
     public function delete($id)
     {
-        abort_unless(Gate::allows('view.quotations') || Gate::allows('create.quotations'), 403);
+        abort_unless(
+            Gate::allows('view.quotations') ||
+            Gate::allows('create.quotations'),
+            403
+        );
 
         $quote = Sale::find($id);
-        $quote->delete();
-        
-        return response('', 204);
 
+        if (!$quote) {
+            abort(404);
+        }
+
+        $quote->delete();
+
+        return response('', 204);
     }
 
     public function sendSaleMail($sale)
     {
-        $pdf = Pdf::loadView('admin.pdf.notesale', compact('sale'));
-        $pdfPath = storage_path("app/public/cotizacion_{$sale->id}.pdf");
+        $pdf = PDF::loadView('admin.pdf.notesale', compact('sale'));
+
+        $pdfPath = storage_path(
+            "app/public/cotizacion_{$sale->id}.pdf"
+        );
+
         $pdf->save($pdfPath);
 
-        $admins = User::where('role_id', '1')->pluck('email')->toArray();
+        $admins = User::where('role_id', '1')
+            ->pluck('email')
+            ->toArray();
 
         if (!empty($sale->user->email)) {
             Mail::to($sale->user->email)
@@ -947,7 +825,7 @@ class SaleController extends Controller
                 ->send(new SaleMail($sale, $pdfPath));
         } else {
             Mail::bcc($admins)
-            ->send(new SaleMail($sale, $pdfPath));
+                ->send(new SaleMail($sale, $pdfPath));
         }
 
         return back()->with('success', 'Correo enviado con éxito.');
