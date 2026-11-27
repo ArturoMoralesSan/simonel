@@ -12,7 +12,7 @@ class AddDeletePurchasePermission extends Migration
 {
     public function up()
     {
-        // Base nueva (sin catálogos): el permiso lo trae CatalogsSeeder.
+        // Base nueva (sin catálogos): el permiso lo trae PermissionsTableSeeder.
         if (!DB::table('permissions')->exists()) {
             return;
         }
