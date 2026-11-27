@@ -14,7 +14,8 @@ class CustomerCreditAuthorizationController extends Controller
 
     public function store(Request $request)
     {
-        abort_unless(Gate::allows('view.customers') ||  Gate::allows('create.customers'), 403);
+        // Regla de negocio: solo admin/superadmin autorizan crédito.
+        abort_unless(auth()->user()->isSuperAdmin() || auth()->user()->isAdmin(), 403);
 
 
         $request->validate([

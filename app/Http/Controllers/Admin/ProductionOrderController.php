@@ -854,9 +854,23 @@ class ProductionOrderController extends Controller
 
         try {
 
-            $productionOrder = ProductionOrder::with(['products', 'items'])->findOrFail($id);
+            $productionOrder = ProductionOrder::with(['products', 'items'])
+                ->lockForUpdate()
+                ->findOrFail($id);
 
             $oldStatus = $productionOrder->status;
+
+            // Una orden finalizada ya generó su lote: no regresa a otro estado.
+            if ($oldStatus === 'Finalizada' && $request->status !== 'Finalizada') {
+                throw new \App\Exceptions\BusinessException(
+                    'La orden ya está finalizada y generó su lote; no puede cambiar de estado.'
+                );
+            }
+
+            // Si ya consumió materia prima, sus recetas y cantidades quedan fijas.
+            if ($this->hasConsumed($productionOrder) || $oldStatus === 'Finalizada') {
+                $this->assertItemsUnchanged($productionOrder, $request);
+            }
 
             $productionOrder->issue_date = $request->issue_date;
             $productionOrder->delivery_date = $request->delivery_date;
@@ -995,237 +1009,19 @@ class ProductionOrderController extends Controller
 
             /*
             |--------------------------------------------------------------------------
-            | VALIDAR INVENTARIO ANTES DE PASAR A PRODUCCIÓN
+            | CONSUMO DE MATERIA PRIMA
             |--------------------------------------------------------------------------
+            |
+            | Al pasar a Producción (o directo a Finalizada) se valida que alcance
+            | la materia prima de TODAS las recetas y después se descuenta por
+            | FIFO, registrando cada lote consumido. Una orden consume una sola vez.
+            |
             */
-
-            if ($oldStatus !== 'Producción' && $request->status === 'Producción') {
-
-                $rawMaterials = [];
-                $missingMaterials = [];
-
-                /*
-                |--------------------------------------------------------------------------
-                | OBTENER TODAS LAS MATERIAS PRIMAS DE LAS RECETAS
-                |--------------------------------------------------------------------------
-                */
-
-                for ($i = 1; $i <= $request->item_count; $i++) {
-
-                    $recipeId = $request->input("item{$i}_recipes_id");
-                    $quantity = (float) $request->input("item{$i}_quantity");
-
-                    if (!$recipeId || $quantity <= 0) {
-                        continue;
-                    }
-
-                    $recipe = ProductRecipe::with([
-                        'manufactured',
-                        'items.rawMaterial'
-                    ])->findOrFail($recipeId);
-
-                    if (!$recipe->yield_quantity || $recipe->yield_quantity <= 0) {
-                        throw new \App\Exceptions\BusinessException(
-                            "La receta {$recipe->id} no tiene una cantidad de rendimiento válida."
-                        );
-                    }
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Factor de producción
-                    |--------------------------------------------------------------------------
-                    */
-
-                    $factor = $quantity / $recipe->yield_quantity;
-
-
-                    foreach ($recipe->items as $recipeItem) {
-
-                        $requiredQuantity =
-                            (float) $recipeItem->quantity * $factor;
-
-                        $rawMaterialId = $recipeItem->raw_material_id;
-
-                        $materialName =
-                            $recipeItem->rawMaterial->name ?? 'Materia prima';
-
-
-                        /*
-                        |--------------------------------------------------------------------------
-                        | Agrupar materias primas repetidas
-                        |--------------------------------------------------------------------------
-                        */
-
-                        if (!isset($rawMaterials[$rawMaterialId])) {
-
-                            $rawMaterials[$rawMaterialId] = [
-                                'raw_material_id' => $rawMaterialId,
-                                'name' => $materialName,
-                                'quantity' => 0,
-                            ];
-
-                        }
-
-                        $rawMaterials[$rawMaterialId]['quantity']
-                            += $requiredQuantity;
-                    }
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | DESCONTAR MATERIA PRIMA DE LOS LOTES
-                    |--------------------------------------------------------------------------
-                    */
-
-                    foreach ($rawMaterials as $material) {
-
-                        $requiredQuantity = (float) $material['quantity'];
-
-                        $lots = RawMaterialLot::where(
-                                'raw_material_id',
-                                $material['raw_material_id']
-                            )
-                            ->where('available_quantity', '>', 0)
-                            ->orderBy('entry_date')
-                            ->lockForUpdate()
-                            ->get();
-
-                        foreach ($lots as $lot) {
-
-                            if ($requiredQuantity <= 0) {
-                                break;
-                            }
-
-                            $availableQuantity = (float) $lot->available_quantity;
-
-                            /*
-                            |--------------------------------------------------------------------------
-                            | CANTIDAD A DESCONTAR DEL LOTE
-                            |--------------------------------------------------------------------------
-                            */
-
-                            $quantityToDiscount = min(
-                                $requiredQuantity,
-                                $availableQuantity
-                            );
-
-                            /*
-                            |--------------------------------------------------------------------------
-                            | ACTUALIZAR LOTE
-                            |--------------------------------------------------------------------------
-                            */
-
-                            $lot->available_quantity =
-                                $availableQuantity - $quantityToDiscount;
-
-                            $lot->save();
-
-                            /*
-                            |--------------------------------------------------------------------------
-                            | RESTAR LO DESCONTADO DE LO REQUERIDO
-                            |--------------------------------------------------------------------------
-                            */
-
-                            $requiredQuantity -= $quantityToDiscount;
-                        }
-                    }
-                }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | REVISAR TODOS LOS LOTES
-                |--------------------------------------------------------------------------
-                */
-
-                foreach ($rawMaterials as $material) {
-
-                    $requiredQuantity =
-                        (float) $material['quantity'];
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | Buscar lotes disponibles
-                    |--------------------------------------------------------------------------
-                    */
-
-                    $lots = RawMaterialLot::where(
-                            'raw_material_id',
-                            $material['raw_material_id']
-                        )
-                        ->where('available_quantity', '>', 0)
-                        ->orderBy('entry_date')
-                        ->lockForUpdate()
-                        ->get();
-
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | NO EXISTEN LOTES
-                    |--------------------------------------------------------------------------
-                    */
-
-                    if ($lots->isEmpty()) {
-
-                        $missingMaterials[] =
-                            "• {$material['name']}: " .
-                            "requiere " .
-                            number_format($requiredQuantity, 2) .
-                            " → SIN LOTES DISPONIBLES";
-
-                        continue;
-                    }
-
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | SUMAR CANTIDAD DE TODOS LOS LOTES
-                    |--------------------------------------------------------------------------
-                    */
-
-                    $availableQuantity = $lots->sum(function ($lot) {
-
-                        return (float) $lot->available_quantity;
-
-                    });
-
-
-                    /*
-                    |--------------------------------------------------------------------------
-                    | NO HAY SUFICIENTE
-                    |--------------------------------------------------------------------------
-                    */
-
-                    if ($availableQuantity < $requiredQuantity) {
-
-                        $missingQuantity =
-                            $requiredQuantity - $availableQuantity;
-
-                        $missingMaterials[] =
-                            "• {$material['name']}: " .
-                            "requiere " .
-                            number_format($requiredQuantity, 2) .
-                            ", disponible " .
-                            number_format($availableQuantity, 2) .
-                            " → FALTAN " .
-                            number_format($missingQuantity, 2);
-                    }
-                }
-
-
-                /*
-                |--------------------------------------------------------------------------
-                | MOSTRAR TODO LO QUE FALTA
-                |--------------------------------------------------------------------------
-                */
-
-                if (!empty($missingMaterials)) {
-
-                    $message =
-                        "No se puede iniciar la producción:\n\n" .
-                        implode("\n", $missingMaterials);
-
-                    throw new \App\Exceptions\BusinessException($message);
-                }
+            if (
+                in_array($request->status, ['Producción', 'Finalizada'], true) &&
+                !$this->hasConsumed($productionOrder)
+            ) {
+                $this->consumeRawMaterials($productionOrder);
             }
 
             /*
@@ -1233,7 +1029,11 @@ class ProductionOrderController extends Controller
             | FINALIZADA
             |--------------------------------------------------------------------------
             */
-            if ($oldStatus !== 'Finalizada' && $request->status === 'Finalizada') {
+            if (
+                $oldStatus !== 'Finalizada' &&
+                $request->status === 'Finalizada' &&
+                !ProductLot::where('production_order_id', $productionOrder->id)->exists()
+            ) {
 
                 $warehouse = Warehouse::where(
                     'warehouse_type',
@@ -1305,21 +1105,203 @@ class ProductionOrderController extends Controller
     }
 
 
+    /**
+     * Eliminar (cancelar) una orden. Solo se permite si su producto
+     * terminado no se ha asignado ni vendido. Regresa la materia prima
+     * consumida a sus lotes y quita los lotes de producto terminado.
+     */
     public function delete($id)
     {
-        abort_unless(
-            Gate::allows('delete.productionorders'),
-            403
-        );
+        try {
+            DB::transaction(function () use ($id) {
+                $order = ProductionOrder::lockForUpdate()->findOrFail($id);
 
-        $order = ProductionOrder::findOrFail($id);
+                $productLots = ProductLot::where('production_order_id', $order->id)
+                    ->lockForUpdate()
+                    ->get();
 
-        $order->active = 0;
-        $order->save();
+                foreach ($productLots as $lot) {
+                    $assigned = \App\Models\SellerInventoryAssignmentLot::where('product_lot_id', $lot->id)->exists();
+                    $sold = \App\Models\SaleProductLot::where('product_lot_id', $lot->id)->exists();
+                    $used = (float) $lot->available_quantity + 0.0001 < (float) $lot->initial_quantity;
 
-        alert('La orden de producción ha sido eliminada.');
+                    if ($assigned || $sold || $used) {
+                        throw new \App\Exceptions\BusinessException(
+                            'El lote ' . $lot->lot_number . ' de esta orden ya se asignó o vendió; ' .
+                            'no se puede eliminar la orden.'
+                        );
+                    }
+                }
+
+                $consumptions = $this->consumptionMovements($order)->lockForUpdate()->get();
+
+                // Órdenes que consumieron antes de registrar los lotes usados:
+                // no sabemos a qué lote regresar la materia prima.
+                if ($consumptions->isEmpty() && in_array($order->status, ['Producción', 'Finalizada'], true)) {
+                    throw new \App\Exceptions\BusinessException(
+                        'Esta orden consumió materia prima antes de que se registraran los lotes ' .
+                        'usados; no se puede revertir automáticamente.'
+                    );
+                }
+
+                foreach ($consumptions as $movement) {
+                    $rawLot = RawMaterialLot::lockForUpdate()->findOrFail($movement->raw_material_lot_id);
+                    $rawLot->available_quantity = (float) $rawLot->available_quantity + (float) $movement->quantity;
+                    $rawLot->save();
+
+                    RawMaterialMovement::create([
+                        'raw_material_id' => $movement->raw_material_id,
+                        'raw_material_lot_id' => $movement->raw_material_lot_id,
+                        'movement_type' => 'devolucion',
+                        'quantity' => $movement->quantity,
+                        'reference_type' => 'production_order',
+                        'reference_id' => $order->id,
+                        'notes' => 'Cancelación de la orden ' . $order->order_number,
+                        'created_by' => auth()->id(),
+                    ]);
+                }
+
+                foreach ($productLots as $lot) {
+                    $lot->delete();
+                }
+
+                $order->status = 'Cancelada';
+                $order->active = 0;
+                $order->save();
+            });
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $this->userErrorMessage($e, 'No se pudo eliminar la orden.'),
+            ], 422);
+        }
 
         return response('', 204);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Consumo de materia prima
+    |--------------------------------------------------------------------------
+    */
+
+    private function consumptionMovements(ProductionOrder $order)
+    {
+        return RawMaterialMovement::where('reference_type', 'production_order')
+            ->where('reference_id', $order->id)
+            ->where('movement_type', 'consumo_produccion');
+    }
+
+    private function hasConsumed(ProductionOrder $order): bool
+    {
+        // Si ya se canceló y devolvió, cuenta como no consumida.
+        return $this->consumptionMovements($order)->exists()
+            && !RawMaterialMovement::where('reference_type', 'production_order')
+                ->where('reference_id', $order->id)
+                ->where('movement_type', 'devolucion')
+                ->exists();
+    }
+
+    /**
+     * Valida que alcance toda la materia prima de la orden y luego la
+     * descuenta por FIFO (fecha de entrada), registrando cada lote usado.
+     */
+    private function consumeRawMaterials(ProductionOrder $order): void
+    {
+        $required = ProductionOrderItem::where('production_order_id', $order->id)
+            ->with('rawMaterial')
+            ->get()
+            ->groupBy('raw_material_id')
+            ->map(fn ($items) => [
+                'raw_material_id' => $items->first()->raw_material_id,
+                'name' => optional($items->first()->rawMaterial)->name ?? 'Materia prima',
+                'quantity' => (float) $items->sum('quantity'),
+            ]);
+
+        $lotsByMaterial = [];
+        $missing = [];
+
+        // 1) Validar todo antes de descontar nada.
+        foreach ($required as $material) {
+            $lots = RawMaterialLot::where('raw_material_id', $material['raw_material_id'])
+                ->where('available_quantity', '>', 0)
+                ->orderBy('entry_date')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get();
+
+            $available = (float) $lots->sum('available_quantity');
+
+            if ($available + 0.0001 < $material['quantity']) {
+                $missing[] = '• ' . $material['name'] . ': requiere ' .
+                    number_format($material['quantity'], 2) . ', disponible ' .
+                    number_format($available, 2) . ' → FALTAN ' .
+                    number_format($material['quantity'] - $available, 2);
+            }
+
+            $lotsByMaterial[$material['raw_material_id']] = $lots;
+        }
+
+        if ($missing) {
+            throw new \App\Exceptions\BusinessException(
+                "No se puede iniciar la producción:\n\n" . implode("\n", $missing)
+            );
+        }
+
+        // 2) Descontar y registrar.
+        foreach ($required as $material) {
+            $remaining = $material['quantity'];
+
+            foreach ($lotsByMaterial[$material['raw_material_id']] as $lot) {
+                if ($remaining <= 0.0001) {
+                    break;
+                }
+
+                $take = min($remaining, (float) $lot->available_quantity);
+
+                $lot->available_quantity = (float) $lot->available_quantity - $take;
+                $lot->save();
+
+                RawMaterialMovement::create([
+                    'raw_material_id' => $material['raw_material_id'],
+                    'raw_material_lot_id' => $lot->id,
+                    'movement_type' => 'consumo_produccion',
+                    'quantity' => $take,
+                    'reference_type' => 'production_order',
+                    'reference_id' => $order->id,
+                    'notes' => 'Orden ' . $order->order_number,
+                    'created_by' => auth()->id(),
+                ]);
+
+                $remaining -= $take;
+            }
+        }
+    }
+
+    /**
+     * Si la orden ya consumió, no se permite cambiar recetas ni cantidades.
+     */
+    private function assertItemsUnchanged(ProductionOrder $order, Request $request): void
+    {
+        $current = $order->products
+            ->map(fn ($p) => $p->product_recipe_id . ':' . round((float) $p->quantity, 4))
+            ->sort()->values()->all();
+
+        $incoming = [];
+        for ($i = 1; $i <= (int) $request->item_count; $i++) {
+            $recipeId = $request->input("item{$i}_recipes_id");
+            $quantity = (float) $request->input("item{$i}_quantity");
+
+            if ($recipeId && $quantity > 0) {
+                $incoming[] = $recipeId . ':' . round($quantity, 4);
+            }
+        }
+        sort($incoming);
+
+        if ($current !== array_values($incoming)) {
+            throw new \App\Exceptions\BusinessException(
+                'La orden ya consumió materia prima; no se pueden cambiar sus recetas ni cantidades.'
+            );
+        }
     }
 
     private function generateOrderNumber()

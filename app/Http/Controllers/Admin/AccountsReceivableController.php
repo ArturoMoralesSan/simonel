@@ -20,7 +20,7 @@ class AccountsReceivableController extends Controller
     {
         abort_unless(Gate::allows('view.accountsreceivable'), 403);
 
-        $query = AccountReceivable::with(['customer', 'sale', 'seller']);
+        $query = $this->visibleAccounts()->with(['customer', 'sale', 'seller']);
 
         if ($request->filled('status')) {
             $query->where('status', $request->status);
@@ -43,17 +43,17 @@ class AccountsReceivableController extends Controller
         $links = $accounts->links('layout.pagination');
 
         $summary = [
-            'pending' => AccountReceivable::whereIn('status', ['Pendiente', 'Parcial'])->sum('balance'),
+            'pending' => $this->visibleAccounts()->whereIn('status', ['Pendiente', 'Parcial'])->sum('balance'),
 
-            'overdue' => AccountReceivable::whereDate('due_date', '<', today())
+            'overdue' => $this->visibleAccounts()->whereDate('due_date', '<', today())
                 ->whereIn('status', ['Pendiente', 'Parcial'])
                 ->sum('balance'),
 
-            'customers' => AccountReceivable::whereIn('status', ['Pendiente', 'Parcial'])
+            'customers' => $this->visibleAccounts()->whereIn('status', ['Pendiente', 'Parcial'])
                 ->distinct('customer_id')
                 ->count('customer_id'),
 
-            'documents' => AccountReceivable::whereIn('status', ['Pendiente', 'Parcial'])
+            'documents' => $this->visibleAccounts()->whereIn('status', ['Pendiente', 'Parcial'])
                 ->count(),
         ];
 
@@ -71,7 +71,7 @@ class AccountsReceivableController extends Controller
     {
         abort_unless(Gate::allows('view.accountsreceivable'), 403);
 
-        $account = AccountReceivable::with([
+        $account = $this->visibleAccounts()->with([
             'customer',
             'sale.products.product.manufactured',
             'seller',
@@ -86,7 +86,7 @@ class AccountsReceivableController extends Controller
     {
         abort_unless(Gate::allows('create.accountsreceivable'), 403);
 
-        $account = AccountReceivable::with('customer')->findOrFail($id);
+        $account = $this->visibleAccounts()->with('customer')->findOrFail($id);
 
         $payments = Payment::where('key_name', '!=', 'credito-simonel')->pluck('name','id');
 
@@ -103,7 +103,7 @@ class AccountsReceivableController extends Controller
 
         try {
 
-            $account = AccountReceivable::findOrFail($id);
+            $account = $this->visibleAccounts()->lockForUpdate()->findOrFail($id);
 
             if($request->amount > $account->balance){
                 throw new \App\Exceptions\BusinessException('El pago no puede superar el saldo pendiente.');
@@ -146,4 +146,19 @@ class AccountsReceivableController extends Controller
         return response('',204,['Redirect-To'=>url('admin/cuentas-pendientes/'.$id)]);
 
     }
+
+    /**
+     * Cuentas que el usuario actual puede ver: admin y superadmin todas;
+     * un vendedor solo las de sus clientes.
+     */
+    private function visibleAccounts()
+    {
+        $user = Auth::user();
+
+        return AccountReceivable::query()->when(
+            !$user->isSuperAdmin() && !$user->isAdmin(),
+            fn ($query) => $query->where('seller_id', $user->id)
+        );
+    }
+
 }

@@ -63,9 +63,7 @@ class CustomerController extends Controller
             403
         );
 
-        $customer = Customer::whereHas('user', function ($query) {
-            $query->whereNull('deleted_at');
-        })
+        $customer = $this->visibleCustomers()
         ->with([
             'user',
             'creditSetting',
@@ -127,22 +125,29 @@ class CustomerController extends Controller
             403
         );
 
-        if ($request->customer_id == null) {
+        $isAdmin = Auth::user()->isSuperAdmin() || Auth::user()->isAdmin();
+
+        // Al editar, el cliente se busca entre los que el usuario puede ver
+        // y el usuario ligado sale del propio cliente, no del navegador.
+        $existing = $request->customer_id
+            ? $this->visibleCustomers()->findOrFail($request->customer_id)
+            : null;
+
+        if (!$existing) {
             $user = new User;
         } else {
-            $user = User::findOrFail($request->user_id);
+            $user = User::findOrFail($existing->user_id);
         }
 
-        $seller_id = Auth::id();
-
-        if (
-            Auth::user()->isSuperAdmin() ||
-            (
-                Auth::user()->isAdmin() &&
-                $request->filled('seller_id')
-            )
-        ) {
+        // Vendedor del cliente: solo admin/superadmin lo pueden elegir.
+        // Un vendedor crea clientes para sí mismo; al editar se conserva
+        // el vendedor actual si no se elige otro.
+        if ($isAdmin && $request->filled('seller_id')) {
             $seller_id = $request->seller_id;
+        } elseif ($existing) {
+            $seller_id = $existing->seller_id;
+        } else {
+            $seller_id = Auth::id();
         }
 
         $user->name = $request->business_name;
@@ -150,14 +155,7 @@ class CustomerController extends Controller
         $user->role_id = 2;
         $user->save();
 
-        if ($request->customer_id == null) {
-            $customer = new Customer;
-        } else {
-            $customer = Customer::whereHas('user', function ($query) {
-                $query->whereNull('deleted_at');
-            })
-            ->findOrFail($request->customer_id);
-        }
+        $customer = $existing ?: new Customer;
 
         $customer->user_id = $user->id;
         $customer->business_name = $request->business_name;
@@ -183,6 +181,9 @@ class CustomerController extends Controller
         $customer->seller_id = $seller_id;
         $customer->save();
 
+        // Precios preferenciales: solo admin/superadmin. Si los edita un
+        // vendedor, se conservan los que ya tenía el cliente.
+        if ($isAdmin) {
         $customer->productPrices()->delete();
 
         for ($i = 1; $i <= ($request->price_count ?? 0); $i++) {
@@ -205,7 +206,10 @@ class CustomerController extends Controller
             }
         }
 
-        if ($request->credit == 1) {
+        }
+
+        // Crédito: solo admin/superadmin lo otorgan.
+        if ($isAdmin && $request->credit == 1) {
             CustomerCreditSetting::updateOrCreate(
                 [
                     'customer_id' => $customer->id,
@@ -240,9 +244,7 @@ class CustomerController extends Controller
             403
         );
 
-        $user = Customer::whereHas('user', function ($query) {
-            $query->whereNull('deleted_at');
-        })
+        $user = $this->visibleCustomers()
         ->with([
             'creditSetting',
             'productPrices',
@@ -286,9 +288,7 @@ class CustomerController extends Controller
             403
         );
 
-        $customer = Customer::whereHas('user', function ($query) {
-            $query->whereNull('deleted_at');
-        })->findOrFail($id);
+        $customer = $this->visibleCustomers()->findOrFail($id);
 
         if (Auth::id() === (int) $customer->user_id) {
             alert('No puedes eliminar tu propio usuario.', 'danger');
@@ -326,4 +326,21 @@ class CustomerController extends Controller
             'fines_no_lucrativos' => 'Personas Morales con Fines No Lucrativos',
         ]);
     }
+
+    /**
+     * Clientes que el usuario actual puede ver: admin y superadmin todos;
+     * un vendedor solo los que tiene asignados.
+     */
+    private function visibleCustomers()
+    {
+        $user = Auth::user();
+
+        return Customer::whereHas('user', function ($query) {
+            $query->whereNull('deleted_at');
+        })->when(
+            !$user->isSuperAdmin() && !$user->isAdmin(),
+            fn ($query) => $query->where('seller_id', $user->id)
+        );
+    }
+
 }

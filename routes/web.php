@@ -198,7 +198,7 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::post('produccion/crear', [ProductionOrderController::class, 'save']);
     Route::get('produccion/{id}/editar', [ProductionOrderController::class, 'edit']);
     Route::put('produccion/{id}/actualizar', [ProductionOrderController::class, 'update']);
-    Route::delete('produccion/eliminar/{id}', [ProductionOrderController::class, 'delete']);
+    Route::delete('produccion/eliminar/{id}', [ProductionOrderController::class, 'delete'])->middleware('admin');
     Route::get('produccion/{id}/detalle',[ProductionOrderController::class, 'details']);
     Route::get('produccion/{id}/pdf',[ProductionOrderController::class, 'pdf'])->name('admin.produccion.pdf');
 
@@ -244,12 +244,16 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::delete('inventario/eliminar/{id}', [InventoryProductController::class, 'delete']);
 
     Route::get('inventario-vendedores', [InventorySellerController::class, 'index']);
-    Route::get('agregar-inventario-vendedores', [InventorySellerController::class, 'create']);
-    Route::post('inventario-vendedores/crear', [InventorySellerController::class, 'storeMovement']);
     Route::get('inventario-vendedores/{id}/detalle', [InventorySellerController::class, 'details']);
-    Route::post('inventario-vendedores-movimiento/{id}/actualizar', [InventorySellerController::class, 'updateMovement']);
-    Route::delete('inventario-vendedores/eliminar/{id}', [InventorySellerController::class, 'delete']);
-    Route::post('inventario-vendedores/{id}/cerrar', [InventorySellerController::class, 'close'])
+
+    // Asignar, corregir, eliminar y cerrar asignaciones: solo admin/superadmin.
+    Route::middleware('admin')->group(function () {
+        Route::get('agregar-inventario-vendedores', [InventorySellerController::class, 'create']);
+        Route::post('inventario-vendedores/crear', [InventorySellerController::class, 'storeMovement']);
+        Route::post('inventario-vendedores-movimiento/{id}/actualizar', [InventorySellerController::class, 'updateMovement']);
+        Route::delete('inventario-vendedores/eliminar/{id}', [InventorySellerController::class, 'delete']);
+    });
+    Route::post('inventario-vendedores/{id}/cerrar', [InventorySellerController::class, 'close'])->middleware('admin')
     ->name('admin.inventario-vendedores.close');
      //inventario por sucursales de autoservicio
     Route::get('inventario-clientes', [InventoryController::class, 'index']);

@@ -286,6 +286,17 @@ class SaleController extends Controller
                 $this->revertSaleInventory($sale, $assignment);
             }
 
+            // Regla de negocio: el vendedor solo vende a sus propios clientes.
+            $isOwnCustomer = Customer::where('user_id', $validated['client_id'])
+                ->where('seller_id', $sale->seller_id)
+                ->exists();
+
+            if (!$isOwnCustomer) {
+                throw new \App\Exceptions\BusinessException(
+                    'El cliente seleccionado no está asignado a este vendedor.'
+                );
+            }
+
             $this->validateProductsStock($validated, $assignment);
 
             $sale->user_id = $validated['client_id'];

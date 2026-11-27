@@ -50,6 +50,27 @@ migraciones nuevas e inserta los catálogos con `CatalogsSeeder`: roles,
 permisos, menú y formas de pago. Después hay que crear el primer usuario
 superadmin a mano.
 
+## Regla de negocio
+
+Compra → lotes de materia prima → orden de producción (receta) → lote de
+producto terminado → asignación a vendedor → el vendedor vende solo de su
+asignación y solo a sus clientes.
+
+- **Admin y superadmin pueden hacer todo.**
+- **Vendedor:**
+  - Ve y edita solo sus clientes, su cobranza y su inventario asignado.
+  - No define precios preferenciales ni crédito, no autoriza crédito y no reasigna clientes.
+  - No se asigna inventario ni cierra asignaciones.
+- **Eliminar es posible solo si nada de la cadena se usó todavía:**
+  - Una compra, si sus lotes no entraron a producción.
+  - Una orden de producción, si su lote no se asignó ni vendió. Regresa la materia prima a sus lotes y la orden queda "Cancelada".
+  - Una venta, si no tiene abonos en cobranza. Regresa el producto al vendedor.
+- **Producción:**
+  - Valida que alcance la materia prima de todas las recetas y después descuenta por FIFO.
+  - Registra cada lote consumido en `raw_material_movements` y consume una sola vez.
+  - Si ya consumió, ya no se le cambian recetas ni cantidades. Una orden finalizada no cambia de estado.
+- **Órdenes que ya estaban en Producción o Finalizadas antes de este cambio:** no tienen registro de lotes consumidos, así que no se pueden eliminar automáticamente.
+
 ## Cambios de comportamiento que debe conocer el equipo
 
 - **Cambiar de rol:** solo un superadmin puede hacerlo. El cambio dura la sesión y al cerrar sesión regresa a superadmin.

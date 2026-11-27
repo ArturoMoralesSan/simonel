@@ -285,6 +285,7 @@
                 @endif
 
             </section>
+            @if($isSuperAdmin)
             <section class="db-panel mt-8">
 
                 <h3 class="db-panel__title">
@@ -381,6 +382,7 @@
 
 
             </section>
+            @endif
         @endif
     </div>
 </section>

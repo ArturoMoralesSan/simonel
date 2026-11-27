@@ -65,7 +65,9 @@ class StoreUserCustomerRequest extends FormRequest
         } else {
 
             $rules['trade_name'] .= '|unique:customers,trade_name,' . $this->customer_id;
-            $rules['email'] .= '|unique:users,email,' . $this->user_id;
+            // El usuario sale del cliente, no del user_id que manda el navegador.
+            $userId = (int) \App\Models\Customer::whereKey($this->customer_id)->value('user_id');
+            $rules['email'] .= '|unique:users,email,' . $userId;
         }
 
         /*

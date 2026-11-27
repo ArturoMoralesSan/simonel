@@ -462,7 +462,7 @@
 
         <!-- CRÉDITO -->
 
-        <section class="db-panel" v-if="isAdmin">
+        <section class="db-panel" v-if="canGrantCredit">
 
             <h3 class="db-panel__title">
                 Crédito
@@ -550,9 +550,9 @@
         </section>
 
 
-        <!-- PRECIOS PREFERENCIALES -->
+        <!-- PRECIOS PREFERENCIALES (solo admin/superadmin) -->
 
-        <section class="db-panel mb-16">
+        <section class="db-panel mb-16" v-if="isAdmin">
 
             <h3 class="db-panel__title">
                 Precios preferenciales
@@ -654,6 +654,12 @@ export default {
         },
 
         isAdmin: {
+            type: Boolean,
+            default: false
+        },
+
+        // Solo el superadmin otorga crédito.
+        canGrantCredit: {
             type: Boolean,
             default: false
         },

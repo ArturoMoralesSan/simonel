@@ -37,9 +37,16 @@ class InventorySellerController extends Controller
             ->select('seller_id')
             ->distinct();
 
+        $authUser = auth()->user();
+
         $query = User::query()
             ->where('role_id', $sellerRole->id)
             ->whereIn('id', $sellerIds)
+            // Un vendedor solo se ve a sí mismo.
+            ->when(
+                !$authUser->isSuperAdmin() && !$authUser->isAdmin(),
+                fn ($q) => $q->where('id', $authUser->id)
+            )
             ->when($search, function ($query) use ($search) {
                 $query->where(function ($q) use ($search) {
                     $q->where('name', 'LIKE', "%{$search}%")
@@ -157,6 +164,16 @@ class InventorySellerController extends Controller
                 'error' => 'Seller ID requerido'
             ], 400);
         }
+
+        // Un vendedor solo puede consultar su propio inventario.
+        $authUser = auth()->user();
+
+        abort_unless(
+            $authUser->isSuperAdmin() ||
+            $authUser->isAdmin() ||
+            (int) $sellerId === (int) $authUser->id,
+            403
+        );
 
         $seller = User::findOrFail($sellerId);
 
@@ -555,6 +572,16 @@ class InventorySellerController extends Controller
      */
     public function details($id)
     {
+        $authUser = auth()->user();
+
+        // Un vendedor solo puede ver su propio inventario.
+        abort_unless(
+            $authUser->isSuperAdmin() ||
+            $authUser->isAdmin() ||
+            (int) $id === (int) $authUser->id,
+            403
+        );
+
         $seller = User::findOrFail($id);
 
 

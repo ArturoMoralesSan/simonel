@@ -155,6 +155,7 @@
                                                     Editar
                                                 </a>
 
+                                                @if(auth()->user()->isSuperAdmin() || auth()->user()->isAdmin())
                                                 <delete-button
                                                     class="btn--danger table-resource__button"
                                                     :url="$root.path + '/admin/produccion/eliminar/' + orderItem.id"
@@ -167,6 +168,7 @@
                                                     >
                                                     Eliminar
                                                 </delete-button>
+                                                @endif
 
                                             </td>
                                         </tr>

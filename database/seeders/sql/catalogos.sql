@@ -59,7 +59,7 @@ INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`)
 INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`) VALUES (55,'Ver compras','view.purchase',NULL,NULL);
 INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`) VALUES (61,'Ver Cobranza','view.accountsreceivable',NULL,NULL);
 INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`) VALUES (62,'Crear cobranza','create.accountsreceivable',NULL,NULL);
-INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`) VALUES (64,'Eliminar compras','delete.purchase','2026-11-27 16:38:46','2026-11-27 16:38:46');
+INSERT INTO `permissions` (`id`, `name`, `key_name`, `created_at`, `updated_at`) VALUES (65,'Eliminar compras','delete.purchase','2026-11-27 16:47:22','2026-11-27 16:47:22');
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (1,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (2,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (3,10);
@@ -115,7 +115,7 @@ INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (54,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (55,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (61,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (62,10);
-INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (64,10);
+INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (65,10);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (1,11);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (2,11);
 INSERT INTO `permission_role` (`permission_id`, `role_id`) VALUES (11,11);

@@ -26,6 +26,7 @@
                 action="{{ url('admin/clientes/crear') }}"
                 :user="{{ $user }}"
                 :is-admin="{{ $isSuperAdmin ? 'true' : 'false' }}"
+                :can-grant-credit="{{ $isSuperAdmin ? 'true' : 'false' }}"
                 :regimen="{{ $regimenLabel }}"
                 :sellers='@json($sellers)'
                 :products="{{ $products }}"

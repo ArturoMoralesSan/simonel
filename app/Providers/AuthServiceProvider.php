@@ -35,7 +35,8 @@ class AuthServiceProvider extends ServiceProvider
         }
 
         Gate::before(function ($user, $ability) {
-            if ($user->isSuperAdmin()) {
+            // Regla de negocio: admin y superadmin pueden hacer todo.
+            if ($user->isSuperAdmin() || $user->isAdmin()) {
                 return true;
             }
         });
