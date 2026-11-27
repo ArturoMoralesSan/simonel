@@ -4,21 +4,22 @@ namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * Se corre UNA vez en cada base que ya existía antes de usar migraciones
- * (local y producción). Marca la base como "ya tiene el esquema" para que
- * `php artisan migrate` no intente cargar database/schema/mysql-schema.dump
- * encima de tablas que ya existen, y solo corra las migraciones nuevas.
+ * (local y producción). Registra como ya ejecutadas las migraciones base
+ * (2026_11_26_*), que se generaron a partir de esta misma estructura, para
+ * que `php artisan migrate` solo corra las migraciones nuevas.
  */
 class SchemaBaseline extends Command
 {
     protected $signature = 'simonel:baseline';
 
-    protected $description = 'Marca una base existente como base del esquema para poder usar migraciones';
+    protected $description = 'Marca una base existente como ya creada por las migraciones base';
 
-    const BASELINE = '0000_00_00_000000_esquema_base';
+    const BASE_PREFIX = '2026_11_26_';
 
     public function handle()
     {
@@ -36,18 +37,26 @@ class SchemaBaseline extends Command
             });
         }
 
-        if (DB::table('migrations')->where('migration', self::BASELINE)->exists()) {
-            $this->info('La base ya estaba marcada. Ahora puedes correr: php artisan migrate');
+        // Marca de la versión anterior de este comando: ya no se usa.
+        DB::table('migrations')->where('migration', '0000_00_00_000000_esquema_base')->delete();
 
-            return 0;
-        }
+        $base = collect(File::files(database_path('migrations')))
+            ->map(fn ($file) => $file->getFilenameWithoutExtension())
+            ->filter(fn ($name) => str_starts_with($name, self::BASE_PREFIX))
+            ->sort()
+            ->values();
 
-        DB::table('migrations')->insert([
-            'migration' => self::BASELINE,
-            'batch' => 0,
-        ]);
+        $already = DB::table('migrations')->whereIn('migration', $base)->pluck('migration');
+        $missing = $base->diff($already)->values();
 
-        $this->info('Listo. Ahora corre: php artisan migrate');
+        DB::table('migrations')->insert(
+            $missing->map(fn ($name) => ['migration' => $name, 'batch' => 0])->all()
+        );
+
+        $this->info(
+            "Migraciones base registradas: {$missing->count()} nuevas, {$already->count()} ya estaban. " .
+            'Ahora corre: php artisan migrate'
+        );
 
         return 0;
     }

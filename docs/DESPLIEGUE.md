@@ -15,8 +15,9 @@
 git pull
 composer install --no-dev --optimize-autoloader
 
-# 1. Marca la base existente como base del esquema. Es solo una vez.
-#    Sin este paso, `migrate` intentaría crear tablas que ya existen.
+# 1. Registra como ya ejecutadas las 47 migraciones base (2026_11_26_*).
+#    Se generaron desde esta misma estructura. Es solo una vez; sin este
+#    paso, `migrate` intentaría crear tablas que ya existen.
 php artisan simonel:baseline
 
 # 2. Migraciones nuevas: tabla notification_user y permiso delete.purchase.
@@ -41,14 +42,31 @@ npm run prod
 
 ## Instalación nueva (base vacía)
 
-```bash
-php artisan migrate --seed
-```
+1. En `.env` define el primer superadmin. Puedes borrarlo después de instalar:
+   ```
+   SUPERADMIN_EMAIL=tu@correo.com
+   SUPERADMIN_PASSWORD=una-contraseña-segura
+   ```
+2. Corre:
+   ```bash
+   php artisan migrate --seed
+   ```
 
-Esto carga la estructura de `database/schema/mysql-schema.dump`, corre las
-migraciones nuevas e inserta los catálogos con `CatalogsSeeder`: roles,
-permisos, menú y formas de pago. Después hay que crear el primer usuario
-superadmin a mano.
+Esto crea las 48 tablas con las migraciones de `database/migrations` (una por
+tabla, más una de llaves foráneas) y carga los catálogos:
+- roles, permisos y permisos por rol
+- formas de pago
+- menú del panel
+- almacenes, tipos, medidas y acabados
+- el superadmin
+
+No se incluyen clientes, usuarios ni movimientos.
+
+### Regenerar migraciones o seeders
+
+Las migraciones base y los seeders de catálogos se generaron leyendo la base
+real. Un cambio nuevo de estructura va en una **migración nueva**: no se
+editan las de `2026_11_26_*`, porque producción ya las tiene registradas.
 
 ## Regla de negocio
 
