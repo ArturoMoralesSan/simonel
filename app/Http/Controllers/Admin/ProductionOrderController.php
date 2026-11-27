@@ -252,11 +252,11 @@ class ProductionOrderController extends Controller
                 $manufactured = $recipe->manufactured;
 
                 if (!$manufactured) {
-                    throw new \Exception("La receta ID {$recipeId} no tiene producto manufacturado.");
+                    throw new \App\Exceptions\BusinessException("La receta ID {$recipeId} no tiene producto manufacturado.");
                 }
 
                 if (!$recipe->yield_quantity || $recipe->yield_quantity <= 0) {
-                    throw new \Exception("La receta de {$manufactured->name} no tiene yield válido.");
+                    throw new \App\Exceptions\BusinessException("La receta de {$manufactured->name} no tiene yield válido.");
                 }
 
                 /*
@@ -372,7 +372,7 @@ class ProductionOrderController extends Controller
 
             DB::rollBack();
 
-            alert($e->getMessage(), 'danger');
+            alert($this->userErrorMessage($e), 'danger');
 
             return response('', 204, [
                 'Redirect-To' => url('admin/produccion')
@@ -682,7 +682,7 @@ class ProductionOrderController extends Controller
 
     //             if (!empty($stockErrors)) {
 
-    //                 throw new \Exception(
+    //                 throw new \App\Exceptions\BusinessException(
     //                     'No es posible iniciar la producción.<br>' .
     //                     implode('<br>', $stockErrors)
     //                 );
@@ -903,11 +903,11 @@ class ProductionOrderController extends Controller
                 $manufactured = $recipe->manufactured;
 
                 if (!$manufactured) {
-                    throw new \Exception("La receta no tiene producto.");
+                    throw new \App\Exceptions\BusinessException("La receta no tiene producto.");
                 }
 
                 if (!$recipe->yield_quantity || $recipe->yield_quantity <= 0) {
-                    throw new \Exception("La receta de {$manufactured->name} no tiene cantidad válida.");
+                    throw new \App\Exceptions\BusinessException("La receta de {$manufactured->name} no tiene cantidad válida.");
                 }
 
                 $productionProduct = new ProductionOrderProduct();
@@ -1025,7 +1025,7 @@ class ProductionOrderController extends Controller
                     ])->findOrFail($recipeId);
 
                     if (!$recipe->yield_quantity || $recipe->yield_quantity <= 0) {
-                        throw new \Exception(
+                        throw new \App\Exceptions\BusinessException(
                             "La receta {$recipe->id} no tiene una cantidad de rendimiento válida."
                         );
                     }
@@ -1224,7 +1224,7 @@ class ProductionOrderController extends Controller
                         "No se puede iniciar la producción:\n\n" .
                         implode("\n", $missingMaterials);
 
-                    throw new \Exception($message);
+                    throw new \App\Exceptions\BusinessException($message);
                 }
             }
 
@@ -1241,7 +1241,7 @@ class ProductionOrderController extends Controller
                 )->first();
 
                 if (!$warehouse) {
-                    throw new \Exception(
+                    throw new \App\Exceptions\BusinessException(
                         'No se puede finalizar la orden de producción porque no existe un tipo de almacén: Productos terminados.'
                     );
                 }
@@ -1259,7 +1259,7 @@ class ProductionOrderController extends Controller
                         '-' . $product->id;
 
                     if (!$product->manufactured || !$product->manufactured->product) {
-                        throw new \Exception(
+                        throw new \App\Exceptions\BusinessException(
                             "El producto fabricado {$product->manufactured->name} requiere un producto de venta para crear el lote de producto terminado."
                         );
                     }
@@ -1296,7 +1296,7 @@ class ProductionOrderController extends Controller
             
             DB::rollBack();
 
-            alert($e->getMessage(), 'danger');
+            alert($this->userErrorMessage($e), 'danger');
 
             return response('', 204, [
                 'Redirect-To' => url('admin/produccion')

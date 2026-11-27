@@ -8,6 +8,12 @@ class Role extends Model
 {
 
 
+    protected static function booted()
+    {
+        static::saved(fn () => Permission::flushCache());
+        static::deleted(fn () => Permission::flushCache());
+    }
+
     public function hasPermission($permission)
     {
         return $this->permissions->pluck('name')->contains($permission);

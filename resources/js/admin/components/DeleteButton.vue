@@ -147,9 +147,14 @@
              * @param {string} error
              */
             showError(error) {
+                // Si el servidor explica por qué no se pudo eliminar, lo mostramos.
+                const serverMessage = error && error.response && error.response.data
+                    ? error.response.data.message
+                    : null;
+
                 window.swal({
                     title              : this.localization.errorTitle,
-                    text               : this.localization.errorText + ' ' + error,
+                    text               : serverMessage || (this.localization.errorText + ' ' + error),
                     type               : 'error',
                     confirmButtonColor : this.settings.colors.confirm,
                     confirmButtonText  : this.localization.confirmText

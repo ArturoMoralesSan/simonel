@@ -151,6 +151,7 @@
 
                                 
 
+                                @can('delete.purchase')
                                 <delete-button
                                     class="btn--danger table-resource__button"
                                     :url="$root.path + '/admin/compras/eliminar/' + purchase.id"
@@ -165,6 +166,7 @@
                                     >
                                     Eliminar
                                 </delete-button>
+                                @endcan
 
                             </td>
 

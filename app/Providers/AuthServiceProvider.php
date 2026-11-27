@@ -25,18 +25,19 @@ class AuthServiceProvider extends ServiceProvider
     public function boot()
     {
         $this->registerPolicies();
-        
-        Permission::get()->map(function ($permission) {
-            Gate::define($permission->key_name, function ($user) use ($permission) {
-                return $user->hasPermission($permission);
+
+        // Mapa key_name => [role_id, ...] en caché. Se limpia al cambiar
+        // roles o permisos (ver Permission::flushCache()).
+        foreach (Permission::rolesMap() as $keyName => $roleIds) {
+            Gate::define($keyName, function ($user) use ($roleIds) {
+                return in_array((int) $user->role_id, $roleIds, true);
             });
-        });
+        }
 
         Gate::before(function ($user, $ability) {
             if ($user->isSuperAdmin()) {
                 return true;
             }
         });
-
     }
 }

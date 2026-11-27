@@ -108,6 +108,10 @@ class InventoryController extends Controller
                     ]
                 );
 
+                // Bloqueamos la fila para que dos movimientos simultáneos
+                // no se pisen la existencia.
+                $inventory = Inventory::lockForUpdate()->findOrFail($inventory->id);
+
                 $qty = (float) $request['inventory' . $i . '_quantity'];
 
                 if (in_array($request['type'], ['salida', 'merma']) && $inventory->quantity < $qty) {

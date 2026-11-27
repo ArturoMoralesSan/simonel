@@ -36,4 +36,8 @@ return [
         'redirect'      => env('GOOGLE_REDIRECT_URL'),
     ],
 
+    'postalia' => [
+        'key' => env('POSTALIA_API_KEY'),
+    ],
+
 ];

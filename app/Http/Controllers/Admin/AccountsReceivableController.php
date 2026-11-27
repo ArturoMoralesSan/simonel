@@ -106,7 +106,7 @@ class AccountsReceivableController extends Controller
             $account = AccountReceivable::findOrFail($id);
 
             if($request->amount > $account->balance){
-                throw new \Exception('El pago no puede superar el saldo pendiente.');
+                throw new \App\Exceptions\BusinessException('El pago no puede superar el saldo pendiente.');
             }
 
             AccountReceivablePayment::create([
@@ -138,7 +138,7 @@ class AccountsReceivableController extends Controller
         } catch(\Throwable $e){
             DB::rollBack();
             alert(
-                $e->getMessage(),
+                $this->userErrorMessage($e),
                 'danger'
             );
         }

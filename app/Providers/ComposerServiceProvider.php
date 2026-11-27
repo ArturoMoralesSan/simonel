@@ -22,7 +22,7 @@ class ComposerServiceProvider extends ServiceProvider
         });
 
         View::composer('*', function ($view) {
-            if (Auth::check()) {
+            if (Auth::check() && Auth::user()->canSwitchRole()) {
                 $view->with('rolesSelect', Role::orderBy('name')->pluck('name', 'id'));
             }
         });

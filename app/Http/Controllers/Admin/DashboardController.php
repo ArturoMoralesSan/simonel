@@ -30,10 +30,19 @@ class DashboardController extends Controller
     {
         $user = Auth::user();
 
-        $user->role_id = $request->role_id;
-        $user->save();
+        abort_unless($user->canSwitchRole(), 403);
 
-        Auth::login($user->fresh());
+        $request->validate([
+            'role_id' => ['required', 'exists:roles,id'],
+        ]);
+
+        // No se toca el rol real: se guarda en sesión y lo aplica
+        // el middleware ApplyActingRole en cada petición.
+        if ((int) $request->role_id === (int) $user->getOriginal('role_id')) {
+            $request->session()->forget('acting_role_id');
+        } else {
+            $request->session()->put('acting_role_id', (int) $request->role_id);
+        }
 
         return response('', 204, [
             'Redirect-To' => url('admin')

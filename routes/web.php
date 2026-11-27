@@ -20,7 +20,6 @@ use App\Http\Controllers\Admin\StatisticsController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Auth\PasswordController;
 use App\Http\Controllers\Admin\PdfController;
-use App\Http\Controllers\Admin\RaceController;
 use App\Http\Controllers\Admin\CalculatorController;
 use App\Http\Controllers\Admin\RawMaterialController;
 use App\Http\Controllers\Admin\WarehouseController;
@@ -39,6 +38,8 @@ use Illuminate\Support\Facades\Auth;
 use App\Http\Controllers\Admin\InitialWarehouseController;
 use App\Http\Controllers\Admin\InventorySellerController;
 use App\Http\Controllers\Admin\PlanningProjectionController;
+use App\Http\Controllers\Admin\PostalCodeController;
+use App\Http\Controllers\NotificationController;
 
 
 /*
@@ -59,7 +60,19 @@ Route::get('{provider}/callback', [LoginController::class,'handleProviderCallbac
 
 Route::get('/home', [App\Http\Controllers\HomeController::class, 'index'])->name('home');
 
-Route::get('notas/{id}', [PdfController::class, 'pdfSale']);
+Route::get('notas/{id}', [PdfController::class, 'pdfSale'])->middleware(['auth', 'can:view.quotations']);
+
+// Endpoints JSON del panel. Mantienen la URL /api/... pero requieren sesión.
+Route::group(['prefix' => 'api', 'middleware' => ['auth']], function () {
+    Route::get('notifications', [NotificationController::class, 'index']);
+    Route::post('notifications/read', [NotificationController::class, 'markAsRead']);
+
+    Route::get('inventory-clients', [InventoryController::class, 'getByClient']);
+    Route::get('inventory-sellers', [InventorySellerController::class, 'getBySeller']);
+    Route::get('inventory-warehouse', [InventoryController::class, 'inventoryWarehouse']);
+
+    Route::get('postal-code', [PostalCodeController::class, 'show']);
+});
 
 Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], function() {
 
@@ -68,11 +81,7 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::get('/', [DashboardController::class, 'index']);
     Route::get('estadistica-diaria', [DashboardController::class, 'statistics']);
 
-    Route::get('pdf/{id}', [PdfController::class, 'pdf']);
-
-    Route::get('pdf-cliente/{id}', [PdfController::class, 'customers']);
-    Route::get('pdf-egreso/{id}', [PdfController::class, 'pdfEgreso']);
-    Route::get('pdf-gasto/{id}', [PdfController::class, 'pdfGasto']);
+    Route::get('pdf-cliente/{id}', [PdfController::class, 'customers'])->middleware('can:view.statistics');
         
     //perfil
     Route::view('perfil/editar','admin.editar-perfil');
@@ -96,7 +105,6 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::get('agregar-cliente', [CustomerController::class, 'create']);
     Route::post('clientes/crear', [CustomerController::class, 'save']);
     Route::get('clientes/{id}/editar',[CustomerController::class, 'edit']);
-    Route::put('clientes/{id}/actualizar',[CustomerController::class, 'update']);
     Route::delete('clientes/eliminar/{id}',[CustomerController::class, 'destroy']);
 
     Route::post('clientes/autorizar-credito',[CustomerCreditAuthorizationController::class,'store']);
@@ -126,13 +134,15 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::delete('proveedores/eliminar/{id}', [SupplierController::class, 'delete']);
 
     //compras
-    Route::get('compras', [PurchaseController::class, 'index']);
-    Route::get('compras/{id}/detalle', [PurchaseController::class, 'details']);
-    Route::get('agregar-compras', [PurchaseController::class, 'create']);
-    Route::post('compras/crear', [PurchaseController::class, 'save']);
-    Route::get('compras/{id}/editar', [PurchaseController::class, 'edit']);
-    Route::put('compras/{id}/actualizar', [PurchaseController::class, 'update']);
-    Route::delete('compras/eliminar/{id}', [PurchaseController::class, 'delete']);
+    Route::get('compras', [PurchaseController::class, 'index'])->middleware('can:view.purchase');
+    Route::get('compras/{id}/detalle', [PurchaseController::class, 'details'])->middleware('can:view.purchase');
+    Route::middleware('can:create.purchase')->group(function () {
+        Route::get('agregar-compras', [PurchaseController::class, 'create']);
+        Route::post('compras/crear', [PurchaseController::class, 'save']);
+        Route::get('compras/{id}/editar', [PurchaseController::class, 'edit']);
+        Route::put('compras/{id}/actualizar', [PurchaseController::class, 'update']);
+    });
+    Route::delete('compras/eliminar/{id}', [PurchaseController::class, 'delete'])->middleware('can:delete.purchase');
 
     //Categorias
     Route::get('categorias', [TypeController::class, 'index']);
@@ -179,7 +189,6 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::get('agregar-recetas', [RecipeController::class, 'create']);
     Route::post('recetas/crear', [RecipeController::class, 'save']);
     Route::get('recetas/{id}/editar', [RecipeController::class, 'edit']);
-    Route::put('recetas/{id}/actualizar', [RecipeController::class, 'update']);
     Route::delete('recetas/eliminar/{id}', [RecipeController::class, 'delete']);
     Route::get('recetas/{id}/detalle',[RecipeController::class, 'details']);
 
@@ -231,7 +240,6 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::post('inventario/crear', [InventoryProductController::class, 'save']);
     Route::get('inventario/{id}/detalle', [InventoryProductController::class, 'details']);
     Route::post('inventario-movimiento/{id}/actualizar', [InventoryProductController::class, 'updateMovement']);
-    Route::get('inventario/{id}/editar', [InventoryProductController::class, 'edit']);
     Route::post('inventario/{id}/actualizar', [InventoryProductController::class, 'update']);
     Route::delete('inventario/eliminar/{id}', [InventoryProductController::class, 'delete']);
 
@@ -240,8 +248,6 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::post('inventario-vendedores/crear', [InventorySellerController::class, 'storeMovement']);
     Route::get('inventario-vendedores/{id}/detalle', [InventorySellerController::class, 'details']);
     Route::post('inventario-vendedores-movimiento/{id}/actualizar', [InventorySellerController::class, 'updateMovement']);
-    Route::get('inventario-vendedores/{id}/editar', [InventorySellerController::class, 'edit']);
-    Route::post('inventario-vendedores/{id}/actualizar', [InventorySellerController::class, 'update']);
     Route::delete('inventario-vendedores/eliminar/{id}', [InventorySellerController::class, 'delete']);
     Route::post('inventario-vendedores/{id}/cerrar', [InventorySellerController::class, 'close'])
     ->name('admin.inventario-vendedores.close');
@@ -250,7 +256,6 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::get('agregar-inventario-clientes', [InventoryController::class, 'create']);
     Route::post('inventario-clientes/crear', [InventoryController::class, 'storeMovement']);
     Route::get('inventario-clientes/{id}/detalle', [InventoryController::class, 'details']);
-    Route::post('inventario-clientes-movimiento/{id}/actualizar', [InventoryController::class, 'updateMovement']);
     Route::get('inventario-clientes/{id}/editar', [InventoryController::class, 'edit']);
     Route::post('inventario-clientes/{id}/actualizar', [InventoryController::class, 'update']);
     Route::delete('inventario-clientes/eliminar/{id}', [InventoryController::class, 'delete']);
@@ -265,18 +270,17 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     ->name('inventory.clients');
 
     //Ventas
-    Route::get('ventas', [SaleController::class, 'index']);
-    Route::get('ventas/orden/{id}', [SaleController::class, 'order']);
-    Route::put('ventas/orden/{id}/actualizar', [SaleController::class, 'orderupdate']);
-    Route::post('ventas/clonar/{id}', [SaleController::class, 'cloneSale']);
+    Route::get('ventas', [SaleController::class, 'index'])->middleware('can:view.quotations');
+    Route::get('ventas/orden/{id}', [SaleController::class, 'order'])->middleware('can:view.quotations');
+    Route::put('ventas/orden/{id}/actualizar', [SaleController::class, 'orderupdate'])->middleware('can:create.quotations');
 
-    Route::get('agregar-venta', [SaleController::class, 'create']);
+    Route::get('agregar-venta', [SaleController::class, 'create'])->middleware('can:create.quotations');
+    // save() distingue crear/editar y revisa el permiso correspondiente.
     Route::post('ventas/crear', [SaleController::class, 'save']);
-    Route::get('ventas/{id}/editar', [SaleController::class, 'edit']);
-    Route::put('ventas/{id}/actualizar', [SaleController::class, 'update']);
-    Route::delete('ventas/eliminar/{id}', [SaleController::class, 'delete']);
+    Route::get('ventas/{id}/editar', [SaleController::class, 'edit'])->middleware('can:edit.quotations');
+    Route::delete('ventas/eliminar/{id}', [SaleController::class, 'delete'])->middleware('can:delete.quotations');
 
-    Route::post('ventas/orden/{id}/factura', [SaleController::class, 'factura']);
+    Route::post('ventas/orden/{id}/factura', [SaleController::class, 'factura'])->middleware('can:create.quotations');
 
 
     //Acabados
@@ -300,24 +304,26 @@ Route::group(['prefix' => 'admin', 'middleware' => ['auth', 'noCache']], functio
     Route::get('usuarios', [UserController::class, 'index']);
 
     //reportes
-    Route::get('reportes', [ReportsController::class, 'index']);
-    Route::get('reportes/vendedor/{id}', [ReportsController::class, 'printSeller']);
-    Route::get('reportes/producto/{id}', [ReportsController::class, 'printProduct']);
-    Route::get('reportes/cliente/{id}', [ReportsController::class, 'printCustomer']);
-    Route::get('reportes/pago/{id}', [ReportsController::class, 'printPayment']);
-    Route::get('/reportes/vendedores/pdf', [ReportsController::class, 'printSellers']);
-    Route::get('/reportes/productos/pdf',[ReportsController::class, 'printProducts']);
-    Route::get('/reportes/clientes/pdf', [ReportsController::class, 'printCustomers']);
-    Route::get('/reportes/pagos/pdf', [ReportsController::class, 'printPayments']);
+    Route::middleware('can:view.statistics')->group(function () {
+        Route::get('reportes', [ReportsController::class, 'index']);
+        Route::get('reportes/vendedor/{id}', [ReportsController::class, 'printSeller']);
+        Route::get('reportes/producto/{id}', [ReportsController::class, 'printProduct']);
+        Route::get('reportes/cliente/{id}', [ReportsController::class, 'printCustomer']);
+        Route::get('reportes/pago/{id}', [ReportsController::class, 'printPayment']);
+        Route::get('/reportes/vendedores/pdf', [ReportsController::class, 'printSellers']);
+        Route::get('/reportes/productos/pdf',[ReportsController::class, 'printProducts']);
+        Route::get('/reportes/clientes/pdf', [ReportsController::class, 'printCustomers']);
+        Route::get('/reportes/pagos/pdf', [ReportsController::class, 'printPayments']);
 
-    Route::get('/reportes/primas/pdf', [ReportsController::class, 'printRawMaterialWarehouses']);
-    Route::get('/reportes/primas/{id}', [ReportsController::class, 'printRawMaterialWarehouse']);
-    Route::get('/reportes/terminado/pdf', [ReportsController::class, 'printProductWarehouses']);
-    Route::get('/reportes/terminado/{id}',[ReportsController::class, 'printProductWarehouse']);
-    
+        Route::get('/reportes/primas/pdf', [ReportsController::class, 'printRawMaterialWarehouses']);
+        Route::get('/reportes/primas/{id}', [ReportsController::class, 'printRawMaterialWarehouse']);
+        Route::get('/reportes/terminado/pdf', [ReportsController::class, 'printProductWarehouses']);
+        Route::get('/reportes/terminado/{id}',[ReportsController::class, 'printProductWarehouse']);
+    });
+
     //Password
     Route::view('cambiar-contrasena', 'principal.cambiar-contrasena');
     //Route::post('cambiar-contrasena', 'Auth\PasswordController@update');
 
-    Route::get('/proyecciones', [PlanningProjectionController::class, 'index'])->name('proyecciones.index');
+    Route::get('/proyecciones', [PlanningProjectionController::class, 'index'])->name('proyecciones.index')->middleware('can:view.statistics');
 });

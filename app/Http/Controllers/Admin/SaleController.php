@@ -244,10 +244,15 @@ class SaleController extends Controller
     public function save(SaleRequest $request)
     {
         abort_unless(
-            Gate::allows('view.quotations') ||
-            Gate::allows('create.quotations'),
+            Gate::allows(
+                $request->sale_id ? 'edit.quotations' : 'create.quotations'
+            ),
             403
         );
+
+        if ($request->sale_id) {
+            $this->authorizeSaleOwnership(Sale::findOrFail($request->sale_id));
+        }
 
         $validated = $request->validated();
 
@@ -256,23 +261,42 @@ class SaleController extends Controller
         try {
             $this->validateCustomerCredit($validated);
 
-            $this->validateProductsStock($validated);
-
             if (!$request->sale_id) {
                 $sale = new Sale();
+                $sale->seller_id = Auth::id();
+
+                $assignment = $this->findOpenAssignment(
+                    $sale->seller_id,
+                    today()
+                );
             } else {
-                $sale = Sale::findOrFail($request->sale_id);
+                $sale = Sale::lockForUpdate()->findOrFail($request->sale_id);
+
+                // Al editar se conserva el vendedor original y se trabaja
+                // sobre el inventario del día en que se hizo la venta.
+                $sale->seller_id = $sale->seller_id ?: Auth::id();
+
+                $assignment = $this->findOpenAssignment(
+                    $sale->seller_id,
+                    $sale->created_at ?? today()
+                );
+
+                // Regresamos al inventario del vendedor lo que la venta
+                // había descontado, antes de volver a descontarlo.
+                $this->revertSaleInventory($sale, $assignment);
             }
+
+            $this->validateProductsStock($validated, $assignment);
 
             $sale->user_id = $validated['client_id'];
             $sale->comment = $validated['comment'] ?? null;
-            $sale->seller_id = Auth::id();
             $sale->save();
 
             $totals = $this->saveProducts($sale, $validated);
 
-            $sale->gross_amount = $request->gross_amount;
-            $sale->discount = $request->discounts;
+            // Montos calculados en el servidor, no los que manda el navegador.
+            $sale->gross_amount = $totals['gross'];
+            $sale->discount = $totals['discounts'];
             $sale->total_sale_price = $totals['subtotal'];
             $sale->iva = $totals['iva'];
             $sale->total_with_iva = $totals['total'];
@@ -287,12 +311,12 @@ class SaleController extends Controller
                 'centavos'
             );
 
-            $sale->status = $this->savePayments($sale, $request);
+            $sale->status = $this->savePayments($sale, $request, $totals['total']);
             $sale->save();
 
             $this->syncAccountReceivable($sale);
 
-            $this->handleSale($sale);
+            $this->handleSale($sale, $assignment);
 
             DB::commit();
 
@@ -308,10 +332,8 @@ class SaleController extends Controller
         } catch (\Throwable $e) {
             DB::rollBack();
 
-            report($e);
-
             alert(
-                'Error al procesar la venta. ' . $e->getMessage(),
+                $this->userErrorMessage($e, 'No se pudo guardar la venta.'),
                 'danger'
             );
 
@@ -321,28 +343,90 @@ class SaleController extends Controller
         }
     }
 
-    private function validateProductsStock($validated)
+    /**
+     * Inventario de vendedor abierto para el vendedor y día indicados.
+     */
+    private function findOpenAssignment($sellerId, $date)
     {
-        $seller = Auth::user();
+        $date = Carbon::parse($date)->toDateString();
 
         $assignment = SellerInventoryAssignment::query()
-            ->where('seller_id', $seller->id)
+            ->where('seller_id', $sellerId)
             ->where('status', 'open')
-            ->whereDate('assignment_date', today())
+            ->whereDate('assignment_date', $date)
+            ->lockForUpdate()
             ->first();
 
         if (!$assignment) {
-            throw new Exception(
-                'No tienes un inventario de vendedor abierto para el día de hoy.'
+            throw new \App\Exceptions\BusinessException(
+                $date === today()->toDateString()
+                    ? 'No hay un inventario de vendedor abierto para el día de hoy.'
+                    : 'El inventario de vendedor del ' . $date .
+                      ' ya está cerrado, por lo que esta venta no se puede editar.'
             );
         }
 
+        return $assignment;
+    }
+
+    /**
+     * Regresa al inventario del vendedor los lotes que consumió la venta
+     * y borra el registro de esos lotes para volver a calcularlos.
+     */
+    private function revertSaleInventory(Sale $sale, SellerInventoryAssignment $assignment)
+    {
+        $saleProducts = \App\Models\SaleProduct::with('lots')
+            ->where('sale_id', $sale->id)
+            ->get();
+
+        foreach ($saleProducts as $saleProduct) {
+            if ($saleProduct->lots->isEmpty() && (float) $saleProduct->quantity > 0) {
+                throw new \App\Exceptions\BusinessException(
+                    'Esta venta se registró antes de que el sistema guardara ' .
+                    'los lotes vendidos, así que no se puede editar sin ' .
+                    'descuadrar el inventario.'
+                );
+            }
+
+            foreach ($saleProduct->lots as $saleLot) {
+                $assignmentLot = SellerInventoryAssignmentLot::query()
+                    ->where('assignment_id', $assignment->id)
+                    ->where('product_lot_id', $saleLot->product_lot_id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$assignmentLot) {
+                    throw new \App\Exceptions\BusinessException(
+                        'No se encontró el lote original en el inventario del ' .
+                        'vendedor; no se puede editar la venta.'
+                    );
+                }
+
+                $assignmentLot->available_quantity += (float) $saleLot->quantity;
+                $assignmentLot->save();
+
+                // Movimiento negativo: anula la salida por venta anterior.
+                SellerInventoryMovement::create([
+                    'assignment_id' => $assignment->id,
+                    'seller_id' => $assignment->seller_id,
+                    'product_lot_id' => $saleLot->product_lot_id,
+                    'type' => 'sale',
+                    'quantity' => -1 * (float) $saleLot->quantity,
+                ]);
+
+                $saleLot->delete();
+            }
+        }
+    }
+
+    private function validateProductsStock($validated, SellerInventoryAssignment $assignment)
+    {
         foreach ($validated['products'] as $item) {
             $product = Product::with('manufactured')
                 ->find($item['product_id']);
 
             if (!$product) {
-                throw new Exception('El producto no existe.');
+                throw new \App\Exceptions\BusinessException('El producto no existe.');
             }
 
             $quantityRequested = (float) $item['quantity'];
@@ -358,7 +442,7 @@ class SaleController extends Controller
                     ? $product->manufactured->name
                     : $product->name;
 
-                throw new Exception(
+                throw new \App\Exceptions\BusinessException(
                     "Stock insuficiente para '{$name}'. " .
                     'Disponible en tu inventario: ' .
                     number_format($available, 2) .
@@ -374,44 +458,32 @@ class SaleController extends Controller
     {
         \App\Models\SaleProduct::where('sale_id', $sale->id)->delete();
 
-        $subtotal = 0;
-        $ivaTotal = 0;
+        // Precios y totales calculados en el servidor (ver SalePricing).
+        $totals = \App\Services\SalePricing::calculate(
+            $sale->user_id,
+            $validated['products']
+        );
 
-        foreach ($validated['products'] as $product) {
-            $quantity = (float) $product['quantity'];
-            $unitPrice = (float) $product['unit_price'];
-            $discount = (float) ($product['discount'] ?? 0);
-            $iva = (float) ($product['iva'] ?? 0);
-
-            $base = $quantity * $unitPrice;
-            $discounted = $base - ($base * $discount / 100);
-            $ivaAmount = $discounted * $iva / 100;
-
-            $subtotal += $discounted;
-            $ivaTotal += $ivaAmount;
-
+        foreach ($totals['lines'] as $line) {
             \App\Models\SaleProduct::create([
                 'sale_id' => $sale->id,
-                'product_id' => $product['product_id'],
-                'quantity' => $quantity,
-                'base_price' => $unitPrice,
-                'discount' => $discount,
-                'iva' => $iva,
-                'subtotal' => $discounted,
-                'total_with_iva' => $discounted + $ivaAmount,
+                'product_id' => $line['product_id'],
+                'quantity' => $line['quantity'],
+                'base_price' => $line['unit_price'],
+                'discount' => $line['discount'],
+                'iva' => $line['iva'],
+                'subtotal' => $line['subtotal'],
+                'total_with_iva' => $line['total_with_iva'],
             ]);
         }
 
-        return [
-            'subtotal' => $subtotal,
-            'iva' => $ivaTotal,
-            'total' => $subtotal + $ivaTotal,
-        ];
+        return $totals;
     }
 
-    private function savePayments(Sale $sale, Request $request)
+    private function savePayments(Sale $sale, Request $request, float $total)
     {
         $status = 'paid';
+        $paid = 0;
 
         $sale->payments()->detach();
 
@@ -422,13 +494,23 @@ class SaleController extends Controller
                 continue;
             }
 
+            $cost = (float) $request->input("payment{$i}_cost", 0);
+            $paid += $cost;
+
             $sale->payments()->attach($paymentId, [
-                'cost' => $request->input("payment{$i}_cost", 0),
+                'cost' => $cost,
             ]);
 
-            if ($paymentId == 9) {
+            if (Payment::isCredit($paymentId)) {
                 $status = 'credit';
             }
+        }
+
+        if (abs($paid - $total) > 0.05) {
+            throw new \App\Exceptions\BusinessException(
+                'Los pagos suman $' . number_format($paid, 2) .
+                ' pero el total de la venta es $' . number_format($total, 2) . '.'
+            );
         }
 
         if ($status == 'paid') {
@@ -444,21 +526,11 @@ class SaleController extends Controller
         return $status;
     }
 
-    private function handleSale(Sale $sale)
+    private function handleSale(Sale $sale, SellerInventoryAssignment $assignment)
     {
-        $sellerId = Auth::id();
+        $sellerId = $assignment->seller_id;
 
-        $assignment = SellerInventoryAssignment::query()
-            ->where('seller_id', $sellerId)
-            ->where('status', 'open')
-            ->whereDate('assignment_date', today())
-            ->first();
-
-        if (!$assignment) {
-            throw new Exception(
-                'No tienes un inventario de vendedor abierto para el día de hoy.'
-            );
-        }
+        $sale->load('products.product.manufactured');
 
         foreach ($sale->products as $saleProduct) {
             $remaining = (float) $saleProduct->quantity;
@@ -480,7 +552,7 @@ class SaleController extends Controller
                     ? $saleProduct->product->manufactured->name
                     : $saleProduct->product->name;
 
-                throw new Exception(
+                throw new \App\Exceptions\BusinessException(
                     "No hay existencia suficiente de '{$name}'. " .
                     'Disponible: ' . number_format($available, 2) .
                     ', solicitado: ' . number_format($remaining, 2) . '.'
@@ -513,11 +585,19 @@ class SaleController extends Controller
                     'quantity' => $consume,
                 ]);
 
+                // Guardamos qué lote se vendió: permite revertir al editar
+                // y da trazabilidad del lote hasta el cliente.
+                \App\Models\SaleProductLot::create([
+                    'sale_product_id' => $saleProduct->id,
+                    'product_lot_id' => $assignmentLot->product_lot_id,
+                    'quantity' => $consume,
+                ]);
+
                 $remaining -= $consume;
             }
 
             if ($remaining > 0) {
-                throw new Exception(
+                throw new \App\Exceptions\BusinessException(
                     'No fue posible completar la venta del producto ID ' .
                     $saleProduct->product_id . '.'
                 );
@@ -545,11 +625,11 @@ class SaleController extends Controller
             ->first();
 
         if (!$customer) {
-            throw new Exception('No existe el cliente.');
+            throw new \App\Exceptions\BusinessException('No existe el cliente.');
         }
 
         if (!$customer->creditSetting) {
-            throw new Exception(
+            throw new \App\Exceptions\BusinessException(
                 'El cliente no tiene configuración de crédito.'
             );
         }
@@ -602,7 +682,7 @@ class SaleController extends Controller
         $user = User::find($clientId);
 
         if (!$user) {
-            throw new Exception(
+            throw new \App\Exceptions\BusinessException(
                 'No se encontró el usuario seleccionado (ID ' .
                 $clientId .
                 '). Revisa que el usuario exista y no esté eliminado.'
@@ -626,7 +706,7 @@ class SaleController extends Controller
         $isCreditSimonel = false;
 
         for ($i = 1; $i <= (int) ($data['payments_count'] ?? 0); $i++) {
-            if (($data["payment{$i}_pago"] ?? null) == 9) {
+            if (Payment::isCredit($data["payment{$i}_pago"] ?? null)) {
                 $isCreditSimonel = true;
                 break;
             }
@@ -650,7 +730,7 @@ class SaleController extends Controller
                 ->first();
 
             if (!$authorization) {
-                throw new Exception(
+                throw new \App\Exceptions\BusinessException(
                     'El cliente tiene una deuda pendiente de $' .
                     number_format($debt, 2) .
                     ' y no cuenta con autorización de crédito.'
@@ -720,9 +800,7 @@ class SaleController extends Controller
         } catch (\Throwable $e) {
             DB::rollBack();
 
-            report($e);
-
-            alert($e->getMessage(), 'danger');
+            alert($this->userErrorMessage($e), 'danger');
 
             return response('', 204, [
                 'Redirect-To' => url('admin/ventas'),
@@ -788,21 +866,63 @@ class SaleController extends Controller
 
     public function delete($id)
     {
-        abort_unless(
-            Gate::allows('view.quotations') ||
-            Gate::allows('create.quotations'),
-            403
-        );
+        abort_unless(Gate::allows('delete.quotations'), 403);
 
-        $quote = Sale::find($id);
+        $sale = Sale::findOrFail($id);
 
-        if (!$quote) {
-            abort(404);
+        $this->authorizeSaleOwnership($sale);
+
+        try {
+            DB::transaction(function () use ($sale) {
+                $sale = Sale::lockForUpdate()->findOrFail($sale->id);
+
+                $account = $sale->accountReceivable;
+
+                if ($account && (float) $account->paid_amount > 0) {
+                    throw new \App\Exceptions\BusinessException(
+                        'La venta ya tiene abonos registrados en cobranza; ' .
+                        'no se puede eliminar.'
+                    );
+                }
+
+                // Regresa el producto al inventario del vendedor.
+                $assignment = $this->findOpenAssignment(
+                    $sale->seller_id,
+                    $sale->created_at ?? today()
+                );
+
+                $this->revertSaleInventory($sale, $assignment);
+
+                \App\Models\SaleProduct::where('sale_id', $sale->id)->delete();
+
+                if ($account) {
+                    $account->delete();
+                }
+
+                $sale->delete();
+            });
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $this->userErrorMessage($e, 'No se pudo eliminar la venta.'),
+            ], 422);
         }
 
-        $quote->delete();
-
         return response('', 204);
+    }
+
+    /**
+     * Admin y superadmin pueden tocar cualquier venta; los demás solo
+     * las que ellos hicieron.
+     */
+    private function authorizeSaleOwnership(Sale $sale)
+    {
+        $user = Auth::user();
+
+        if ($user->isSuperAdmin() || $user->isAdmin()) {
+            return;
+        }
+
+        abort_unless((int) $sale->seller_id === (int) $user->id, 403);
     }
 
     public function sendSaleMail($sale)

@@ -60,16 +60,23 @@ class SaleRequest extends FormRequest
                 $paymentsTotal += (float) $this->input("payment{$i}_cost", 0);
             }
 
-            $gross = (float) $this->input('gross_amount', 0);
-            $discount = (float) $this->input('discounts', 0);
+            // El total se calcula en el servidor con los precios del
+            // catálogo; no se confía en gross_amount/discounts del navegador.
+            if ($validator->errors()->isNotEmpty() || !is_array($this->input('products'))) {
+                return;
+            }
 
-            $saleTotal = $gross - $discount;
+            $saleTotal = \App\Services\SalePricing::calculate(
+                $this->input('client_id'),
+                $this->input('products')
+            )['total'];
 
-            if (abs($paymentsTotal - $saleTotal) > 0.01) {
+            if (abs($paymentsTotal - $saleTotal) > 0.05) {
 
                 $validator->errors()->add(
                     'payment1_cost',
-                    'La suma de los métodos de pago debe ser igual al total de la venta.'
+                    'La suma de los métodos de pago ($' . number_format($paymentsTotal, 2) .
+                    ') debe ser igual al total de la venta ($' . number_format($saleTotal, 2) . ').'
                 );
             }
         });

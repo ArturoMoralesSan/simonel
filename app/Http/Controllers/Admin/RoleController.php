@@ -44,6 +44,7 @@ class RoleController extends Controller
         }
 
         $role->permissions()->sync($permissions);
+        \App\Models\Permission::flushCache();
 
         alert('Se ha agregado un rol.');
 
@@ -85,6 +86,7 @@ class RoleController extends Controller
             if($role->key_name != 'superadmin')
             {
                 $role->permissions()->sync($permissions);
+        \App\Models\Permission::flushCache();
             }
 
             alert('Se ha actualizado un permiso.');
@@ -100,6 +102,7 @@ class RoleController extends Controller
 
         $role = Role::find($id);
         $role->delete();
+        \App\Models\Permission::flushCache();
         
         return response('', 204);
 

@@ -140,6 +140,7 @@ public function details($id)
 
 public function save(PurchaseRequest $request)
 {
+    try {
     DB::transaction(function () use ($request) {
 
         /*
@@ -150,7 +151,7 @@ public function save(PurchaseRequest $request)
 
         if ($request->purchase_id) {
 
-            $purchase = Purchase::findOrFail(
+            $purchase = Purchase::lockForUpdate()->findOrFail(
                 $request->purchase_id
             );
 
@@ -181,6 +182,7 @@ public function save(PurchaseRequest $request)
         */
 
         $subtotal = 0;
+        $keptRawMaterialIds = [];
 
         for (
             $i = 1;
@@ -195,6 +197,8 @@ public function save(PurchaseRequest $request)
             if (!$rawMaterialId) {
                 continue;
             }
+
+            $keptRawMaterialIds[] = (int) $rawMaterialId;
 
             $quantity = (float) $request->input(
                 "item{$i}_quantity"
@@ -256,9 +260,27 @@ public function save(PurchaseRequest $request)
                     'raw_material_id',
                     $rawMaterialId
                 )
+                ->lockForUpdate()
                 ->first();
 
             if ($lot) {
+
+                // Lo que producción ya consumió de este lote se respeta:
+                // el disponible nuevo es la cantidad nueva menos lo consumido.
+                $consumed = max(
+                    0,
+                    (float) $lot->initial_quantity - (float) $lot->available_quantity
+                );
+
+                if ($quantity + 0.0001 < $consumed) {
+                    throw new \App\Exceptions\BusinessException(
+                        'No puedes dejar la compra de ' .
+                        ($rawMaterial->name ?? 'la materia prima') .
+                        ' en ' . number_format($quantity, 2) .
+                        ' porque ya se consumieron ' .
+                        number_format($consumed, 2) . ' en producción.'
+                    );
+                }
 
                 $lot->update([
                     'warehouse_id' => $request->input(
@@ -279,7 +301,7 @@ public function save(PurchaseRequest $request)
 
                     'initial_quantity' => $quantity,
 
-                    'available_quantity' => $quantity,
+                    'available_quantity' => $quantity - $consumed,
 
                     'cost' => $totalCost,
                 ]);
@@ -325,6 +347,37 @@ public function save(PurchaseRequest $request)
 
             $subtotal += $totalCost;
         }
+
+
+        /*
+        |--------------------------------------------------------------------------
+        | RENGLONES QUITADOS AL EDITAR
+        |--------------------------------------------------------------------------
+        |
+        | Si al editar se quitó una materia prima, se borra su renglón y su
+        | lote, siempre que producción no haya usado nada de ese lote.
+        |
+        */
+
+        $removedLots = RawMaterialLot::where('purchase_id', $purchase->id)
+            ->whereNotIn('raw_material_id', $keptRawMaterialIds)
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($removedLots as $removedLot) {
+            if ((float) $removedLot->available_quantity + 0.0001 < (float) $removedLot->initial_quantity) {
+                throw new \App\Exceptions\BusinessException(
+                    'No puedes quitar el lote ' . $removedLot->lot_number .
+                    ' de la compra porque ya se usó en producción.'
+                );
+            }
+
+            $removedLot->delete();
+        }
+
+        PurchaseItem::where('purchase_id', $purchase->id)
+            ->whereNotIn('raw_material_id', $keptRawMaterialIds)
+            ->delete();
 
 
         /*
@@ -402,6 +455,16 @@ public function save(PurchaseRequest $request)
             ]
         );
     });
+    } catch (\Throwable $e) {
+        alert(
+            $this->userErrorMessage($e, 'No se pudo guardar la compra.'),
+            'danger'
+        );
+
+        return response('', 204, [
+            'Redirect-To' => url('admin/compras')
+        ]);
+    }
 
 
     alert('La compra se ha guardado correctamente.');
@@ -464,12 +527,49 @@ public function save(PurchaseRequest $request)
 
     public function delete($id)
     {
-        $purchase = Purchase::findOrFail($id);
+        abort_unless(Gate::allows('delete.purchase'), 403);
 
-        $purchase->delete();
+        try {
+            DB::transaction(function () use ($id) {
+                $purchase = Purchase::lockForUpdate()->findOrFail($id);
 
-        alert('No se ha podido eliminar un usuario.');
+                $lots = RawMaterialLot::where('purchase_id', $purchase->id)
+                    ->lockForUpdate()
+                    ->get();
+
+                // Si producción ya usó algo de la compra, no se puede borrar
+                // sin descuadrar el inventario de materia prima.
+                $used = $lots->first(function ($lot) {
+                    return (float) $lot->available_quantity + 0.0001
+                        < (float) $lot->initial_quantity;
+                });
+
+                if ($used) {
+                    throw new \App\Exceptions\BusinessException(
+                        'El lote ' . $used->lot_number . ' de esta compra ya se ' .
+                        'usó en producción; no se puede eliminar la compra.'
+                    );
+                }
+
+                if (\App\Models\RawMaterialMovement::whereIn('raw_material_lot_id', $lots->pluck('id'))->exists()) {
+                    throw new \App\Exceptions\BusinessException(
+                        'Los lotes de esta compra tienen movimientos registrados; ' .
+                        'no se puede eliminar la compra.'
+                    );
+                }
+
+                RawMaterialLot::whereIn('id', $lots->pluck('id'))->delete();
+                PurchaseItem::where('purchase_id', $purchase->id)->delete();
+                PurchaseBoning::where('purchase_id', $purchase->id)->delete();
+
+                $purchase->delete();
+            });
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $this->userErrorMessage($e, 'No se pudo eliminar la compra.'),
+            ], 422);
+        }
+
         return response('', 204);
-
     }
 }

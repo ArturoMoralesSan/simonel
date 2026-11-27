@@ -13,6 +13,30 @@ class User extends Authenticatable
     use HasFactory, Notifiable, SoftDeletes;
 
     /**
+     * Rol con el que el superadmin está "actuando" (ver ApplyActingRole).
+     * Nunca se guarda en la base de datos.
+     */
+    public $actingRoleId = null;
+
+    protected $canSwitchRoleCache = null;
+
+    protected static function booted()
+    {
+        static::saving(function (User $user) {
+            if ($user->actingRoleId) {
+                $user->role_id = $user->getOriginal('role_id');
+            }
+        });
+
+        static::saved(function (User $user) {
+            if ($user->actingRoleId) {
+                $user->role_id = $user->actingRoleId;
+                $user->unsetRelation('role');
+            }
+        });
+    }
+
+    /**
      * The attributes that are mass assignable.
      *
      * @var array
@@ -91,6 +115,21 @@ class User extends Authenticatable
      */
     public function isSuperAdmin() {
         return $this->hasRole('superadmin');
+    }
+
+    /**
+     * Solo quien es superadmin en la base de datos (su rol real, no el
+     * rol con el que esté "actuando") puede cambiar de rol.
+     */
+    public function canSwitchRole()
+    {
+        if ($this->canSwitchRoleCache === null) {
+            $this->canSwitchRoleCache = Role::whereKey($this->getOriginal('role_id'))
+                ->where('key_name', 'superadmin')
+                ->exists();
+        }
+
+        return $this->canSwitchRoleCache;
     }
 
     public function isAdmin() {

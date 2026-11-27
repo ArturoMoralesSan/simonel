@@ -37,6 +37,7 @@
                 </a>
             </div>
             <div class="d-flex items-center">
+                @isset($rolesSelect)
                 <role-select
                     name="role_id"
                     url="{{ url('admin/cambiar-rol') }}"
@@ -44,6 +45,7 @@
                     :options="{{ $rolesSelect }}"
                 >
                 </role-select>
+                @endisset
                 <notifications></notifications>
 
                 <div class="user-bar__profile" @mouseenter="profileMenuVisible = true" @mouseleave="profileMenuVisible = false">
