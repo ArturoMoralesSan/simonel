@@ -32,6 +32,25 @@ php artisan simonel:backfill-sale-lots --apply
 php artisan optimize:clear
 ```
 
+### Si en el servidor no puedes correr `php artisan`
+
+Ejecuta `database/sql/actualizacion_produccion.sql` en la base de producción,
+por ejemplo en phpMyAdmin, en la pestaña SQL. Hace lo mismo que los pasos 1 y 2:
+
+- Crea `notification_user`.
+- Agrega el permiso "Eliminar compras".
+- Registra las migraciones.
+
+No borra ni modifica datos y se puede correr más de una vez.
+
+Después borra el contenido de `storage/framework/cache/data` para refrescar la
+caché de permisos.
+
+El paso 3 (lotes de ventas viejas) depende de los datos de producción. Para
+generarlo hace falta una copia de la base: se importa en local, se corre el
+comando y se obtiene un segundo `.sql` solo con los `INSERT` de
+`sale_product_lots`.
+
 Los archivos compilados (`public/js`, `public/css`) ya vienen en el repo. Si
 cambias algo de Vue o SCSS, recompila con **Node 16**:
 
